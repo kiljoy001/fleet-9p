@@ -28,21 +28,11 @@ ip link add smoke-br type bridge 2>/dev/null || {
 }
 ip link del smoke-br
 
-cp "$here/examples/dis-9vm.json" "$tmp/manifest.json"
-python3 - "$tmp" <<'PY'
-import json, os, sys
-p = sys.argv[1] + "/manifest.json"
-m = json.load(open(p))
-s = m["services"]["payload"]
-for key in ("vm_bin", "vm_kernel", "vm_image", "payload"):
-    value = s.get(key)
-    if value and value.startswith("/") and not os.path.exists(value):
-        raise SystemExit(f"9vm-smoke: missing {key}: {value}")
-PY
+cp -r "$here/pods" "$tmp/pods"
 
 cd "$here"
 [ -f "$here/dis/payload.dis" ] || make -C "$here/dis" >/dev/null
-.venv/bin/fleetd --manifest "$tmp/manifest.json" \
+.venv/bin/fleetd --manifest "$tmp/pods" \
 	--socket "$tmp/fleetd.sock" --state "$tmp/state" --interval 5 \
 	> "$tmp/fleetd.log" 2>&1 &
 fleetd_pid=$!

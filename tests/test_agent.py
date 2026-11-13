@@ -115,3 +115,56 @@ def test_agent_scales_and_reconciles(tmp_path: Path) -> None:
         thread.join(timeout=10)
         loop.close()
     assert not thread.is_alive()
+
+
+def test_agent_text_pod_reload_and_scale(tmp_path: Path) -> None:
+    base = _free_base(4)
+    pods = tmp_path / "pods"
+    pods.mkdir()
+    pod = pods / "test.pod"
+    pod.write_text(f"""schema=fleet
+kind=pod
+name=test
+replicas=1
+
+runtime=process
+base_port={base}
+listen_host=127.0.0.1
+listen_port=0
+command={sys.executable} -m fleet9p.testbackend --port {{port}} --id {{index}}
+workdir={Path.cwd()}
+health.path=status
+health.timeout=1
+""")
+    sock = tmp_path / "fleetd.sock"
+    state = tmp_path / "state"
+    agent = Agent(pods, sock, state, interval=0.2, restart_delay=0.2)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(
+        target=lambda: loop.run_until_complete(agent.start()), daemon=True)
+    thread.start()
+
+    try:
+        _wait(lambda: sock.exists())
+        _wait(lambda: len(agent.services["test"].replicas) == 1)
+        _wait(lambda: all(r.healthy for r in agent.services["test"].replicas.values()))
+        status = _ctl(sock, {"cmd": "status"})
+        port = int(status["services"]["test"]["listen"].rsplit(":", 1)[1])
+        assert _read_id(port) == "0"
+        assert "replicas=1" in pod.read_text()
+
+        pod.write_text(pod.read_text().replace("replicas=1", "replicas=2", 1))
+        reloaded = _ctl(sock, {"cmd": "reload"})
+        assert reloaded["ok"]
+        _wait(lambda: len(agent.services["test"].replicas) == 2)
+        _wait(lambda: all(r.healthy for r in agent.services["test"].replicas.values()))
+        assert {_read_id(port) for _ in range(8)} == {"0", "1"}
+
+        _ctl(sock, {"cmd": "scale", "service": "test", "replicas": 1})
+        _wait(lambda: len(agent.services["test"].replicas) == 1)
+        assert "replicas=1" in pod.read_text()
+    finally:
+        _ctl(sock, {"cmd": "stop"})
+        thread.join(timeout=10)
+        loop.close()
+    assert not thread.is_alive()

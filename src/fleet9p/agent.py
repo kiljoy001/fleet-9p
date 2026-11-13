@@ -22,6 +22,7 @@ from typing import Any, Optional
 from py9p import Client, OREAD
 from py9p import RemoteError
 
+from . import podfile
 from .router import Backend, Router, RouterConfig
 
 log = logging.getLogger("fleet9p.agent")
@@ -98,8 +99,10 @@ class Service:
     network_ready: bool = False
 
 
-def _parse_manifest(path: Path) -> tuple[dict[str, Any], dict[str, ServiceConfig]]:
-    raw = json.loads(path.read_text())
+def _parse_manifest(path: Path
+                    ) -> tuple[dict[str, Any], dict[str, ServiceConfig],
+                               dict[str, Path]]:
+    raw, sources = podfile.load_pods(path)
     services: dict[str, ServiceConfig] = {}
     for name, item in raw.get("services", {}).items():
         health = item.get("health", {})
@@ -145,7 +148,7 @@ def _parse_manifest(path: Path) -> tuple[dict[str, Any], dict[str, ServiceConfig
                 timeout=float(health.get("timeout", 2.0)),
             ),
         )
-    return raw, services
+    return raw, services, sources
 
 
 def _probe(backend_host: str, port: int, health: HealthConfig) -> bool:
@@ -176,6 +179,7 @@ class Agent:
         self.interval = interval
         self.restart_delay = restart_delay
         self.raw: dict[str, Any] = {}
+        self.sources: dict[str, Path] = {}
         self.services: dict[str, Service] = {}
         self._stop = asyncio.Event()
         self._health_task: Optional[asyncio.Task] = None
@@ -184,7 +188,7 @@ class Agent:
 
     async def start(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        self.raw, configs = _parse_manifest(self.manifest_path)
+        self.raw, configs, self.sources = _parse_manifest(self.manifest_path)
         for name, config in configs.items():
             service = Service(config=config)
             service.router = Router(
@@ -494,6 +498,10 @@ class Agent:
                 self._save_manifest()
                 await self.reconcile(service)
             return {"ok": True, "service": self._service_status(service)}
+        if command == "reload":
+            async with self._lock:
+                await self._reload()
+            return {"ok": True, "services": self.status()}
         if command == "stop":
             self._stop.set()
             return {"ok": True}
@@ -523,12 +531,76 @@ class Agent:
         }
 
     def _save_manifest(self) -> None:
+        if self.manifest_path.suffix != ".json":
+            texts: dict[Path, str] = {}
+            for name, service in self.services.items():
+                source = self.sources.get(name)
+                if source is None or source.suffix == ".json":
+                    continue
+                text = texts.get(source, source.read_text())
+                texts[source] = podfile.set_replicas(
+                    text, name, service.config.replicas)
+            for source, text in texts.items():
+                podfile.write_atomic(source, text)
+            return
+
         for name, service in self.services.items():
             self.raw.setdefault("services", {}).setdefault(name, {})[
                 "replicas"] = service.config.replicas
         tmp = self.manifest_path.with_name(self.manifest_path.name + ".tmp")
         tmp.write_text(json.dumps(self.raw, indent=2) + "\n")
         os.replace(tmp, self.manifest_path)
+
+    async def _reload(self) -> None:
+        raw, configs, sources = _parse_manifest(self.manifest_path)
+        for name in list(self.services):
+            if name in configs:
+                continue
+            service = self.services.pop(name)
+            for index in sorted(service.replicas):
+                self._stop_replica(service, index)
+            if service.router is not None:
+                await service.router.stop()
+            log.info("%s: removed", name)
+
+        for name, cfg in configs.items():
+            service = self.services.get(name)
+            if service is None:
+                service = Service(config=cfg)
+                service.router = Router(
+                    RouterConfig(
+                        name=name,
+                        host=cfg.listen_host,
+                        port=cfg.listen_port,
+                        policy=cfg.policy,
+                        msize=cfg.msize,
+                    ),
+                    lambda s=service: self.backends(s),
+                )
+                await service.router.start()
+                self.services[name] = service
+            else:
+                old = service.config
+                if (old.listen_host, old.listen_port, old.policy, old.msize) != (
+                        cfg.listen_host, cfg.listen_port, cfg.policy, cfg.msize):
+                    if service.router is not None:
+                        await service.router.stop()
+                    service.router = Router(
+                        RouterConfig(
+                            name=name,
+                            host=cfg.listen_host,
+                            port=cfg.listen_port,
+                            policy=cfg.policy,
+                            msize=cfg.msize,
+                        ),
+                        lambda s=service: self.backends(s),
+                    )
+                    await service.router.start()
+                service.config = cfg
+                service.network_ready = False
+            await self.reconcile(service)
+        self.raw = raw
+        self.sources = sources
 
 
 def run(manifest: Path, socket_path: Path, state_dir: Path,

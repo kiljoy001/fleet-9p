@@ -50,9 +50,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--interval", type=float, default=2.0)
     args = parser.parse_args(argv)
 
-    if not args.manifest.is_file():
+    if not args.manifest.exists():
         print(f"fleetd: missing manifest {args.manifest}", file=sys.stderr)
-        print("Create one like this:\n", file=sys.stderr)
+        print("Point --manifest at a pod file or a directory of pods,",
+              file=sys.stderr)
+        print("for example pods/payload.pod. A JSON manifest also works.\n",
+              file=sys.stderr)
         print(SAMPLE, file=sys.stderr)
         return 1
     run_agent(args.manifest, args.socket, args.state, interval=args.interval)
@@ -85,6 +88,7 @@ def ctl(argv: Optional[list[str]] = None) -> int:
     scale = sub.add_parser("scale", help="set a service replica count")
     scale.add_argument("service")
     scale.add_argument("replicas", type=int)
+    sub.add_parser("reload", help="re-read the pod files")
     sub.add_parser("stop", help="stop the daemon")
 
     args = parser.parse_args(argv)
@@ -94,6 +98,8 @@ def ctl(argv: Optional[list[str]] = None) -> int:
     elif args.command == "scale":
         request = {"cmd": "scale", "service": args.service,
                    "replicas": args.replicas}
+    elif args.command == "reload":
+        request = {"cmd": "reload"}
     else:
         request = {"cmd": "stop"}
 

@@ -78,6 +78,58 @@ process; a future node agent can use the same service definition to launch
   connect is the health check.
 - `backend_host` defaults to `127.0.0.1`; backends may live elsewhere.
 
+## Pod files
+
+The preferred manifest is a libtab text file, normally one pod per file:
+
+```text
+# pods/payload.pod
+schema=fleet
+kind=pod
+name=payload
+replicas=2
+
+runtime=9vm
+base_port=5750
+listen_host=0.0.0.0
+listen_port=5662
+
+vm.bin=/home/scott/Repo/harvey/util/9vm/9vm
+vm.kernel=/tmp/9vm-inferno/ipc.elf
+vm.image=/tmp/9vm-inferno/root.img
+vm.ram=512
+
+payload=/home/scott/Repo/fleet-9p/dis/payload.dis
+payload.guest=/n/host/payload.dis
+payload.args={index}
+
+network.bridge=fleetbr0
+network.host_ip=10.0.0.1/24
+network.guest_prefix=10.0.0.
+network.guest_start=2
+
+health.path=status
+health.timeout=8
+```
+
+A directory of `*.pod`, `*.tab` or `*.txt` files is the pod set:
+
+```sh
+.venv/bin/fleetd --manifest pods/
+.venv/bin/fleetctl status
+.venv/bin/fleetctl scale payload 3   # rewrites replicas= in the pod file
+.venv/bin/fleetctl reload            # after editing a pod
+```
+
+Blank lines are ignored and `#` starts a comment.  Put multiple pods in one
+file only when separated by a `---` line.  The parser maps dotted keys
+(`vm.bin`, `network.bridge`, `health.path`) to the same service model used
+by the JSON manifest; `examples/*.json` still work.
+
+`reload` re-reads the pod set: existing pods are updated, new pods are
+started, and pods whose files disappeared are stopped.  `scale` updates the
+text file itself, so the pod file remains the source of truth.
+
 ## Dis payloads
 
 A payload does not have to be a host process.  With `runtime: "emu"` the
@@ -164,7 +216,7 @@ python3 -m venv .venv
 .venv/bin/pip install -e /path/to/py-9p
 .venv/bin/pip install -e .
 
-.venv/bin/fleetd --manifest ~/.config/fleetd/manifest.json
+.venv/bin/fleetd --manifest pods/          # or a single .pod
 .venv/bin/fleetctl status
 .venv/bin/fleetctl scale calendar 5
 .venv/bin/fleetctl scale calendar 1
