@@ -1,0 +1,19 @@
+{
+  "services": {
+    "payload": {
+      "runtime": "emu",
+      "replicas": 3,
+      "base_port": 5750,
+      "listen_host": "127.0.0.1",
+      "listen_port": 5662,
+      "policy": "round-robin",
+      "emu_root": "/home/scott/Repo/purgatorio",
+      "dis": "/dis/payload.dis",
+      "dis_args": ["{index}"],
+      "health": {
+        "path": "status",
+        "timeout": 2.0
+      }
+    }
+  }
+}

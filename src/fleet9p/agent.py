@@ -39,7 +39,14 @@ class ServiceConfig:
     name: str
     replicas: int
     base_port: int
-    command: list[str]
+    command: list[str] = field(default_factory=list)
+    runtime: str = "process"
+    emu_root: str = "/home/scott/Repo/purgatorio"
+    emu_bin: Optional[str] = None
+    dis: str = "/dis/payload.dis"
+    dis_args: list[str] = field(default_factory=list)
+    listen: str = "tcp!*!{port}"
+    shell: str = "/dis/sh.dis"
     listen_host: str = "127.0.0.1"
     listen_port: int = 0
     backend_host: str = "127.0.0.1"
@@ -78,7 +85,14 @@ def _parse_manifest(path: Path) -> tuple[dict[str, Any], dict[str, ServiceConfig
             name=name,
             replicas=int(item.get("replicas", 1)),
             base_port=int(item["base_port"]),
-            command=[str(x) for x in item["command"]],
+            command=[str(x) for x in item.get("command", [])],
+            runtime=item.get("runtime", "process"),
+            emu_root=item.get("emu_root", "/home/scott/Repo/purgatorio"),
+            emu_bin=item.get("emu_bin"),
+            dis=item.get("dis", "/dis/payload.dis"),
+            dis_args=[str(x) for x in item.get("dis_args", [])],
+            listen=item.get("listen", "tcp!*!{port}"),
+            shell=item.get("shell", "/dis/sh.dis"),
             listen_host=item.get("listen_host", "127.0.0.1"),
             listen_port=int(item.get("listen_port", 0)),
             backend_host=item.get("backend_host", "127.0.0.1"),
@@ -215,13 +229,27 @@ class Agent:
         log.info("%s: desired %d, running %d",
                  service.config.name, desired, len(service.replicas))
 
-    def _start_replica(self, service: Service, index: int) -> None:
+    def _command(self, service: Service, port: int, index: int) -> list[str]:
         config = service.config
-        port = config.base_port + index
-        command = [
+        if config.runtime == "emu":
+            root = config.emu_root
+            emu = config.emu_bin or f"{root}/Linux/386/bin/emu-g"
+            args = [a.replace("{index}", str(index))
+                    for a in config.dis_args]
+            block = config.dis + (" " + " ".join(args) if args else "")
+            addr = config.listen.replace(
+                "{port}", str(port)).replace("{index}", str(index))
+            script = f"listen -A {addr} {{{block}}}"
+            return [emu, "-r", root, config.shell, "-c", script]
+        return [
             arg.replace("{port}", str(port)).replace("{index}", str(index))
             for arg in config.command
         ]
+
+    def _start_replica(self, service: Service, index: int) -> None:
+        config = service.config
+        port = config.base_port + index
+        command = self._command(service, port, index)
         env = os.environ.copy()
         env.update(config.env)
         log_path = self.state_dir / f"{config.name}-{index}.log"

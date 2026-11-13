@@ -78,6 +78,44 @@ process; a future node agent can use the same service definition to launch
   connect is the health check.
 - `backend_host` defaults to `127.0.0.1`; backends may live elsewhere.
 
+## Dis payloads
+
+A payload does not have to be a host process.  With `runtime: "emu"` the
+replica command is built for hosted Purgatorio:
+
+```text
+emu-g -r <emu_root> /dis/sh.dis -c \
+  'listen -A tcp!*!{port} {<dis> <dis_args>}'
+```
+
+`listen` is a Dis application that accepts a TCP connection and runs the
+payload with the connection on fd 0/1.  The payload is a Limbo/Dis program
+that builds a tree and calls `sys->export(fd, dir, EXPASYNC)`.  The router
+then treats that exported tree like any other 9P backend.
+
+Build and install the sample payload into the Purgatorio root:
+
+```sh
+make -C dis install PURGATORIO=/home/scott/Repo/purgatorio
+```
+
+Then use `examples/dis-payload.json`:
+
+```sh
+.venv/bin/fleetd --manifest examples/dis-payload.json
+9p -a 'tcp!127.0.0.1!5662' read /id
+9p -a 'tcp!127.0.0.1!5662' read /calendar/2026-11-13
+```
+
+Each replica is a separate `emu-g` process with its own namespace and its
+own `/tmp/fleetpayload-<index>` tree.  Scaling to three starts three Dis
+instances behind the same endpoint.
+
+The next runtime is `9vm`: the same Dis payload, but inside a Purgatorio
+guest with the virtio-net service from `harvey/util/9vm/inferno`.  The
+manifest fields (`emu_root`, `dis`, `dis_args`, `listen`) carry over; the
+backend address becomes the guest's IP instead of loopback.
+
 ## Use
 
 ```sh
@@ -116,7 +154,7 @@ mount -A tcp!127.0.0.1!5657 /n/cal       # Inferno / 9front
 
 ## Limits
 
-- Single host: replicas are local subprocesses.
+- Single host: replicas are local processes (host commands or hosted `emu-g`).
 - No persistent volumes or per-replica storage.
 - No authentication on the router; put it on loopback or a trusted network,
   or front it with the same dp9ik boundary planned for `radicale-9p`.
@@ -125,6 +163,8 @@ mount -A tcp!127.0.0.1!5657 /n/cal       # Inferno / 9front
   coordinated.
 - Health is a read of one path.  A service that can answer the health path
   but not serve the full tree will still receive traffic.
+- The sample calendar service still uses the `process` runtime; porting it
+  to a Dis payload is independent of the control plane.
 
 The next layer is a node agent plus a controller: nodes register, the
 controller schedules replicas, and the router watches the resulting endpoint
