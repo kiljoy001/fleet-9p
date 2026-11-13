@@ -79,6 +79,12 @@ reload
 The pod is committed when the 9P fid is clunked, so a failed parse is
 reported as the clunk's error and the desired state is unchanged.
 
+In `suggest` autonomy, agent-created tiles go to `fleet/pending` instead
+of the home screen.  The tablet's Watch view shows the proposal and its
+approve/abort buttons write `fleet/approve` / `fleet/abort`.  Use
+`fleetctl autonomy execute` for hands-off creation, or `observe` to only
+audit the request.
+
 ## Calendar data
 
 The committed calendar data is a sample.  Replace it from Radicale with:

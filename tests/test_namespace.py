@@ -90,6 +90,13 @@ def _write_new(client: Client, directory: str, name: str,
     client.clunk(1)
 
 
+def _write_file(client: Client, path: str, data: bytes) -> None:
+    client.walk(0, 1, path)
+    client.open(1, int(OWRITE) | 16)
+    client.write(1, data)
+    client.clunk(1)
+
+
 def _pod(base_port: int, name: str, title: str) -> str:
     return f"""schema=fleet
 kind=pod
@@ -268,6 +275,58 @@ def test_control_socket_apply_and_delete(tmp_path: Path) -> None:
         deleted = _ctl(sock, {"cmd": "delete", "service": "extra"})
         assert deleted["ok"], deleted
         _wait(lambda: "extra" not in agent.services)
+    finally:
+        _stop(agent, sock, loop, thread)
+
+
+def test_watch_gate_holds_a_tile_until_approved(tmp_path: Path) -> None:
+    agent, sock, port, loop, thread, _base = _start(tmp_path)
+    try:
+        with Client.connect_tcp("127.0.0.1", port, timeout=5) as client:
+            client.negotiate()
+            client.attach(fid=0)
+            _wait(lambda: b"name=base" in _read(client, "apps"))
+
+            _write_file(client, "autonomy", b"suggest\n")
+            assert _read(client, "autonomy") == b"suggest\n"
+
+            response = _ctl(sock, {
+                "cmd": "tile", "name": "radio", "title": "Radio",
+                "mode": "once", "dis": "/dis/wada/radio.dis",
+            })
+            assert response["ok"], response
+            assert "pending" in response, response
+            assert "radio" not in agent.services
+
+            pending = _read(client, "pending").decode()
+            assert "summary=create tile radio: Radio" in pending
+            pid = next(line.split("=", 1)[1]
+                       for line in pending.splitlines()
+                       if line.startswith("id="))
+            assert b"name=radio" not in _read(client, "apps")
+
+            _write_file(client, "approve", pid.encode())
+            _wait(lambda: "radio" in agent.services)
+            assert b"name=radio" in _read(client, "apps")
+            assert "id=" not in _read(client, "pending").decode()
+            assert "approved" in _read(client, "audit").decode()
+
+            _write_file(client, "autonomy", b"observe\n")
+            ghost = _ctl(sock, {
+                "cmd": "tile", "name": "ghost", "title": "Ghost",
+                "mode": "once", "dis": "/dis/wada/ghost.dis",
+            })
+            assert ghost["ok"] and ghost.get("observed"), ghost
+            assert "ghost" not in agent.services
+            assert "observed" in _read(client, "audit").decode()
+
+            _write_file(client, "autonomy", b"execute\n")
+            real = _ctl(sock, {
+                "cmd": "tile", "name": "real", "title": "Real",
+                "mode": "once", "dis": "/dis/wada/real.dis",
+            })
+            assert real["ok"] and real.get("applied"), real
+            _wait(lambda: "real" in agent.services)
     finally:
         _stop(agent, sock, loop, thread)
 

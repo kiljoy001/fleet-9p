@@ -336,6 +336,50 @@ fleet_create_tile   create from a title and content/files
 fleet_delete_tile   stop and remove a tile
 fleet_read_tile     read fleet/<name>/<path>
 fleet_scale         change a backend's replica count
+fleet_autonomy      observe, suggest, or execute
+fleet_pending       approval queue and audit
+fleet_approve       apply a pending change
+fleet_abort         discard a pending change
+```
+
+### Approval gate
+
+The fleet has three autonomy modes:
+
+```text
+observe   audit the request; change nothing
+suggest   queue the request; the tablet Watch approves it
+execute   apply immediately (the default)
+```
+
+`fleet/autonomy` is readable and writable.  In `suggest` mode,
+`fleet/pending` holds the oldest proposed change as libtab:
+
+```text
+schema=pending
+
+id=6f2c1a8b9d0e
+kind=tile
+summary=create tile weather: Weather
+action=create
+name=weather
+title=Weather
+detail=18° clear
+```
+
+The tablet writes the id (or nothing for the oldest) to `fleet/approve`
+or `fleet/abort`.  `fleet/audit` lists the recent decisions.  The Watch
+view reads these files, shows the proposal, and its approve/abort
+buttons apply it.  This is the tablet-side authorization for the agent:
+it can propose a tile, but Watch decides whether the home screen changes.
+
+The shell equivalents are:
+
+```sh
+fleetctl autonomy suggest
+fleetctl pending
+fleetctl approve
+fleetctl abort
 ```
 
 Register it as a local stdio MCP server:

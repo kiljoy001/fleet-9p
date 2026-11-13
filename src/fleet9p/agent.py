@@ -14,7 +14,9 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -227,6 +229,9 @@ class Agent:
         self._namespace: Optional[FleetNamespace] = None
         self._lock = asyncio.Lock()
         self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.autonomy = "execute"
+        self.pending: dict[str, dict[str, Any]] = {}
+        self._audit_lock = threading.Lock()
 
     def _reap_stale(self) -> None:
         """Kill 9vm children left behind by an interrupted daemon."""
@@ -253,6 +258,7 @@ class Agent:
     async def start(self) -> None:
         self.loop = asyncio.get_running_loop()
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        self._load_control_state()
         self._reap_stale()
         self.raw, configs, self.sources = _parse_manifest(
             self.manifest_path, self._overlay())
@@ -686,34 +692,38 @@ class Agent:
             except (OSError, ValueError) as exc:
                 return {"ok": False, "error": str(exc)}
             return {"ok": True, "service": self._service_status(service)}
-        if command == "delete":
-            name = request["service"]
+        if command in ("delete", "tile"):
             try:
-                await self.delete_pod(name)
+                return await self._route_change(request)
             except (OSError, ValueError) as exc:
                 return {"ok": False, "error": str(exc)}
-            return {"ok": True, "deleted": name}
+        if command == "autonomy":
+            if request.get("mode") is None:
+                return {"ok": True, "autonomy": self.autonomy}
+            try:
+                mode = self.set_autonomy(str(request["mode"]))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "autonomy": mode}
+        if command == "pending":
+            return {"ok": True, "pending": self.pending_list(),
+                    "text": self.pending_text(),
+                    "audit": self.audit_text()}
+        if command == "approve":
+            try:
+                return await self.approve(request.get("id"))
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
+        if command == "abort":
+            try:
+                return await self.abort(request.get("id"))
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
         if command == "apps":
             return {"ok": True, "apps": self.apps_document(),
                     "namespace": self.namespace_endpoint()}
         if command == "tiles":
             return {"ok": True, "tiles": self.tiles()}
-        if command == "tile":
-            try:
-                service = await self.create_tile(
-                    name=request.get("name") or "",
-                    title=request.get("title"),
-                    content=request.get("content") or "",
-                    files=request.get("files") or {},
-                    context=request.get("context") or "",
-                    mode=request.get("mode") or "service",
-                    dis=request.get("dis") or "",
-                    replicas=int(request.get("replicas", 1)),
-                    ttl_seconds=int(request.get("ttl_seconds", 0)))
-            except (OSError, ValueError) as exc:
-                return {"ok": False, "error": str(exc)}
-            return {"ok": True, "service": self._service_status(service),
-                    "tiles": self.tiles()}
         if command == "stop":
             self._stop.set()
             return {"ok": True}
@@ -757,6 +767,184 @@ class Agent:
         if self.manifest_path.is_dir():
             return self.manifest_path
         return self.state_dir / "pods"
+
+    # ---- approval gate ----
+
+    AUTONOMY_MODES = ("observe", "suggest", "execute")
+
+    def _load_control_state(self) -> None:
+        try:
+            value = (self.state_dir / "autonomy").read_text().strip()
+        except OSError:
+            value = ""
+        if value in self.AUTONOMY_MODES:
+            self.autonomy = value
+        pending = self.state_dir / "pending"
+        if not pending.is_dir():
+            return
+        for file in sorted(pending.glob("*.json")):
+            try:
+                record = json.loads(file.read_text())
+            except (OSError, ValueError):
+                continue
+            if (isinstance(record, dict) and record.get("id") and
+                    record.get("request")):
+                self.pending[str(record["id"])] = record
+
+    def set_autonomy(self, value: str) -> str:
+        mode = value.strip().splitlines()[0].strip() if value.strip() else ""
+        if mode not in self.AUTONOMY_MODES:
+            raise ValueError(
+                f"autonomy must be one of {', '.join(self.AUTONOMY_MODES)}")
+        self.autonomy = mode
+        podfile.write_atomic(self.state_dir / "autonomy", mode + "\n")
+        self._audit("autonomy", None, mode)
+        return mode
+
+    def _audit(self, decision: str, record: Optional[dict] = None,
+               summary: Optional[str] = None) -> None:
+        if summary is None:
+            summary = (record or {}).get("summary", "")
+        line = f"{int(time.time())} {decision} {summary}\n"
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        with self._audit_lock:
+            with open(self.state_dir / "audit.log", "a") as out:
+                out.write(line)
+
+    def audit_text(self, limit: int = 50) -> str:
+        try:
+            lines = (self.state_dir / "audit.log").read_text().splitlines()
+        except OSError:
+            return ""
+        lines = lines[-limit:]
+        return "\n".join(lines) + ("\n" if lines else "")
+
+    def _pending_file(self, pid: str) -> Path:
+        return self.state_dir / "pending" / f"{pid}.json"
+
+    def _summary(self, request: dict[str, Any]) -> str:
+        if request.get("cmd") == "delete":
+            return f"delete tile {request.get('service', '?')}"
+        name = request.get("name", "?")
+        title = request.get("title") or name
+        return f"create tile {name}: {title}"
+
+    def _store_pending(self, request: dict[str, Any]) -> dict[str, Any]:
+        pid = uuid.uuid4().hex[:12]
+        record = {
+            "id": pid,
+            "created": time.time(),
+            "kind": request.get("cmd", ""),
+            "summary": self._summary(request),
+            "request": request,
+        }
+        directory = self.state_dir / "pending"
+        directory.mkdir(parents=True, exist_ok=True)
+        podfile.write_atomic(self._pending_file(pid),
+                             json.dumps(record, indent=2) + "\n")
+        self.pending[pid] = record
+        return record
+
+    def _oldest_pending(self) -> Optional[dict[str, Any]]:
+        if not self.pending:
+            return None
+        return min(self.pending.values(),
+                   key=lambda r: (r.get("created", 0.0), r.get("id", "")))
+
+    def _find_pending(self, pid: Optional[str] = None) -> dict[str, Any]:
+        if pid:
+            record = self.pending.get(pid)
+            if record is None:
+                raise ValueError(f"unknown pending change {pid}")
+            return record
+        record = self._oldest_pending()
+        if record is None:
+            raise ValueError("no pending change")
+        return record
+
+    def _drop_pending(self, pid: str) -> None:
+        self.pending.pop(pid, None)
+        try:
+            self._pending_file(pid).unlink()
+        except FileNotFoundError:
+            pass
+
+    def pending_list(self) -> list[dict[str, Any]]:
+        return [dict(record) for record in
+                sorted(self.pending.values(),
+                       key=lambda r: (r.get("created", 0.0), r.get("id", "")))]
+
+    def pending_text(self) -> str:
+        record = self._oldest_pending()
+        lines = ["schema=pending", ""]
+        if record is not None:
+            request = record.get("request", {})
+            lines += [
+                f"id={record['id']}",
+                f"kind={record.get('kind', '')}",
+                f"summary={record.get('summary', '')}",
+            ]
+            if request.get("cmd") == "delete":
+                lines += ["action=delete",
+                          f"name={request.get('service', '')}"]
+            else:
+                lines += ["action=create",
+                          f"name={request.get('name', '')}",
+                          f"title={request.get('title') or request.get('name', '')}"]
+                content = (request.get("content") or "").strip()
+                if content:
+                    lines.append(f"detail={content.splitlines()[0][:120]}")
+        lines.append("")
+        return "\n".join(lines) + "\n"
+
+    async def _apply_request(self, request: dict[str, Any]) -> dict[str, Any]:
+        command = request.get("cmd")
+        if command == "delete":
+            name = request["service"]
+            await self.delete_pod(name)
+            return {"deleted": name}
+        if command == "tile":
+            service = await self.create_tile(
+                name=request.get("name") or "",
+                title=request.get("title"),
+                content=request.get("content") or "",
+                files=request.get("files") or {},
+                context=request.get("context") or "",
+                mode=request.get("mode") or "service",
+                dis=request.get("dis") or "",
+                replicas=int(request.get("replicas", 1)),
+                ttl_seconds=int(request.get("ttl_seconds", 0)))
+            return {"service": self._service_status(service)}
+        raise ValueError(f"unknown change {command!r}")
+
+    async def _route_change(self, request: dict[str, Any]) -> dict[str, Any]:
+        summary = self._summary(request)
+        if self.autonomy == "execute":
+            result = await self._apply_request(request)
+            self._audit("executed", None, summary)
+            return {"ok": True, "applied": True, **result,
+                    "tiles": self.tiles()}
+        if self.autonomy == "observe":
+            self._audit("observed", None, summary)
+            return {"ok": True, "observed": True, "summary": summary,
+                    "tiles": self.tiles()}
+        record = self._store_pending(request)
+        self._audit("proposed", record)
+        return {"ok": True, "pending": record, "tiles": self.tiles()}
+
+    async def approve(self, pid: Optional[str] = None) -> dict[str, Any]:
+        record = self._find_pending(pid)
+        result = await self._apply_request(record["request"])
+        self._drop_pending(record["id"])
+        self._audit("approved", record)
+        return {"ok": True, "approved": record["id"], **result,
+                "tiles": self.tiles()}
+
+    async def abort(self, pid: Optional[str] = None) -> dict[str, Any]:
+        record = self._find_pending(pid)
+        self._drop_pending(record["id"])
+        self._audit("aborted", record)
+        return {"ok": True, "aborted": record["id"], "tiles": self.tiles()}
 
     def namespace_endpoint(self) -> str:
         if self._namespace is None:

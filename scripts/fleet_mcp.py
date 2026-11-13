@@ -98,6 +98,43 @@ def fleet_apps() -> dict:
 
 
 @mcp.tool()
+def fleet_autonomy(mode: Optional[str] = None) -> dict:
+    """Read or set the fleet's approval mode.
+
+    Modes:
+      observe  record the request in the audit log, change nothing
+      suggest  queue the change; the user approves it on the tablet Watch
+      execute  apply immediately (the default)
+
+    Call with no mode to read the current setting.
+    """
+    return _ctl({"cmd": "autonomy", "mode": mode})
+
+
+@mcp.tool()
+def fleet_pending() -> dict:
+    """Show the approval queue and the recent audit log.
+
+    When autonomy is "suggest", a create/delete returns a pending record
+    here instead of changing the home screen.  The tablet's Watch view
+    shows the same record and can approve or abort it.
+    """
+    return _ctl({"cmd": "pending"})
+
+
+@mcp.tool()
+def fleet_approve(id: Optional[str] = None) -> dict:
+    """Apply the next pending tile change, or the one with this id."""
+    return _ctl({"cmd": "approve", "id": id})
+
+
+@mcp.tool()
+def fleet_abort(id: Optional[str] = None) -> dict:
+    """Discard the next pending tile change, or the one with this id."""
+    return _ctl({"cmd": "abort", "id": id})
+
+
+@mcp.tool()
 def fleet_create_tile(
     name: str,
     title: Optional[str] = None,
@@ -131,7 +168,12 @@ def fleet_create_tile(
       ttl_seconds: If positive, the tile deletes itself after this many
         seconds. Use for temporary/experimental tiles.
 
-    Returns the applied service status and the updated tile list.
+    If the fleet is in "suggest" autonomy, returns a pending record
+    instead of changing the home screen; the user approves it in Watch.
+    In "observe" it records the request and changes nothing.
+
+    Returns the applied service status, or the pending/observed record,
+    and the updated tile list.
     """
     return _ctl({
         "cmd": "tile",

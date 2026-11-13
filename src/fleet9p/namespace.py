@@ -77,7 +77,8 @@ from py9p.constants import (
     QTDIR,
 )
 
-RESERVED = {"apps", "pods", "ctl", "status"}
+RESERVED = {"apps", "pods", "ctl", "status", "autonomy", "pending",
+            "approve", "abort", "audit"}
 
 log = logging.getLogger("fleet9p.namespace")
 
@@ -86,6 +87,8 @@ CTL_HELP = (
     "restart <name>\n"
     "delete <name>\n"
     "reload\n"
+    "\n"
+    "# autonomy, pending, approve, abort are separate files\n"
 )
 
 _QID_MASK = (1 << 63) - 1
@@ -508,6 +511,34 @@ class FleetNamespace:
                     offset:offset + count],
                 write=self._control,
                 length=len(CTL_HELP)),
+            "autonomy": VNode.file(
+                "autonomy", "autonomy",
+                read=lambda offset, count:
+                    self._autonomy()[offset:offset + count],
+                write=self._set_autonomy,
+                length=lambda: len(self._autonomy())),
+            "pending": VNode.file(
+                "pending", "pending",
+                read=lambda offset, count:
+                    self._pending()[offset:offset + count],
+                length=lambda: len(self._pending())),
+            "approve": VNode.file(
+                "approve", "approve",
+                read=lambda offset, count: b"write a pending id\n"[
+                    offset:offset + count],
+                write=self._approve,
+                length=len("write a pending id\n")),
+            "abort": VNode.file(
+                "abort", "abort",
+                read=lambda offset, count: b"write a pending id\n"[
+                    offset:offset + count],
+                write=self._abort,
+                length=len("write a pending id\n")),
+            "audit": VNode.file(
+                "audit", "audit",
+                read=lambda offset, count:
+                    self._audit_text()[offset:offset + count],
+                length=lambda: len(self._audit_text())),
             "pods": VNode.directory(
                 "pods", "pods", children=self._pod_children,
                 create=self._create_pod),
@@ -591,6 +622,26 @@ class FleetNamespace:
 
     def _control(self, data: bytes) -> None:
         self.agent.control_text(data.decode(errors="replace"))
+
+    def _autonomy(self) -> bytes:
+        return (self.agent.autonomy + "\n").encode()
+
+    def _set_autonomy(self, data: bytes) -> None:
+        self.agent.set_autonomy(data.decode(errors="replace"))
+
+    def _pending(self) -> bytes:
+        return self.agent.pending_text().encode()
+
+    def _audit_text(self) -> bytes:
+        return self.agent.audit_text().encode()
+
+    def _approve(self, data: bytes) -> None:
+        pid = data.decode(errors="replace").strip() or None
+        self.agent._submit(self.agent.approve(pid))
+
+    def _abort(self, data: bytes) -> None:
+        pid = data.decode(errors="replace").strip() or None
+        self.agent._submit(self.agent.abort(pid))
 
     def _pod_children(self) -> dict[str, VNode]:
         out: dict[str, VNode] = {}

@@ -119,6 +119,14 @@ def ctl(argv: Optional[list[str]] = None) -> int:
     tile_sub.add_parser("list", help="list tiles and their health")
     remove = tile_sub.add_parser("delete", help="delete a tile")
     remove.add_argument("name")
+    autonomy = sub.add_parser("autonomy",
+                              help="observe, suggest (gate), or execute")
+    autonomy.add_argument("mode", nargs="?", default=None)
+    sub.add_parser("pending", help="show the approval queue and audit log")
+    approve = sub.add_parser("approve", help="apply the next pending change")
+    approve.add_argument("id", nargs="?", default=None)
+    abort = sub.add_parser("abort", help="discard the next pending change")
+    abort.add_argument("id", nargs="?", default=None)
     sub.add_parser("stop", help="stop the daemon")
 
     args = parser.parse_args(argv)
@@ -141,6 +149,14 @@ def ctl(argv: Optional[list[str]] = None) -> int:
         request = {"cmd": "delete", "service": args.service}
     elif args.command == "apps":
         request = {"cmd": "apps"}
+    elif args.command == "autonomy":
+        request = {"cmd": "autonomy", "mode": args.mode}
+    elif args.command == "pending":
+        request = {"cmd": "pending"}
+    elif args.command == "approve":
+        request = {"cmd": "approve", "id": args.id}
+    elif args.command == "abort":
+        request = {"cmd": "abort", "id": args.id}
     elif args.command == "tile":
         if args.tile_command == "list":
             request = {"cmd": "tiles"}
