@@ -111,10 +111,51 @@ Each replica is a separate `emu-g` process with its own namespace and its
 own `/tmp/fleetpayload-<index>` tree.  Scaling to three starts three Dis
 instances behind the same endpoint.
 
-The next runtime is `9vm`: the same Dis payload, but inside a Purgatorio
-guest with the virtio-net service from `harvey/util/9vm/inferno`.  The
-manifest fields (`emu_root`, `dis`, `dis_args`, `listen`) carry over; the
-backend address becomes the guest's IP instead of loopback.
+### 9vm runtime
+
+`runtime: "9vm"` is the real deployment path: one native Purgatorio guest
+per replica, using the virtio-net driver from
+`harvey/util/9vm/inferno`.
+
+For every replica the agent:
+
+- copies the root image to a private `root.img` (kfs64 is writable, so a
+  shared image would corrupt under concurrent guests);
+- creates a tap on `fleetbr0` and assigns the guest an address such as
+  `10.0.0.2`;
+- writes `net.conf` and `payload.dis` into a private 9vm host root;
+- boots 9vm with `-net-tap` and `-r <host-root>`.
+
+The Purgatorio init reads `/n/host/net.conf`:
+
+```text
+ip=10.0.0.2
+mask=255.255.255.0
+cmd=listen -A tcp!*!5750 {/n/host/payload.dis 0}
+```
+
+It binds `#l`/`#I`, configures `ether0`, and runs `listen` inside the
+guest.  The router connects to `10.0.0.<n>:5750`; the guest answers over
+virtio-net.  The `9vm` vnet device gets a unique MAC per VM.
+
+Bridge and tap creation needs `CAP_NET_ADMIN`, so use an unprivileged
+user+net namespace:
+
+```sh
+unshare -Urn ./scripts/9vm-smoke.sh
+```
+
+The smoke script starts two guests, verifies ids `0` and `1`, scales to
+three, verifies `0/1/2`, scales back to one, and checks the calendar file.
+The router listens on `0.0.0.0:5662`; inside the namespace clients use
+`127.0.0.1`, while a tablet outside needs a port forward or a veth.
+
+The clean root image matters.  Do not point several guests at the same
+writable kfs image; the agent's per-replica copy avoids the corruption
+that produces `implausible Dis file` in the guest.
+
+`examples/dis-9vm.json` is the manifest; `emu` remains useful for a quick
+single-host test without guests.
 
 ## Use
 

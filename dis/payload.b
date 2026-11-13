@@ -38,6 +38,7 @@ init(nil: ref Draw->Context, args: list of string)
 	if(args != nil)
 		id = hd args;
 
+	sys->create("/tmp", Sys->OREAD, Sys->DMDIR|8r777);
 	dir := "/tmp/fleetpayload-" + id;
 	if(sys->create(dir, Sys->OREAD, Sys->DMDIR|8r777) == nil)
 		;	# already there

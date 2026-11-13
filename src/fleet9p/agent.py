@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -35,6 +36,15 @@ class HealthConfig:
 
 
 @dataclass
+class NetworkConfig:
+    bridge: str = "fleetbr0"
+    host_ip: str = "10.0.0.1/24"
+    guest_prefix: str = "10.0.0."
+    guest_start: int = 2
+    tap_prefix: str = "ft"
+
+
+@dataclass
 class ServiceConfig:
     name: str
     replicas: int
@@ -47,6 +57,14 @@ class ServiceConfig:
     dis_args: list[str] = field(default_factory=list)
     listen: str = "tcp!*!{port}"
     shell: str = "/dis/sh.dis"
+    vm_bin: str = "/home/scott/Repo/harvey/util/9vm/9vm"
+    vm_kernel: str = "/tmp/9vm-inferno/ipc.elf"
+    vm_image: str = "/tmp/9vm-inferno/root.img"
+    vm_cmd: str = "bootargs=local!#9/0 nobootprompt=local console=0"
+    vm_ram: int = 1024
+    payload: Optional[str] = None
+    guest_dis: str = "/n/host/payload.dis"
+    network: NetworkConfig = field(default_factory=NetworkConfig)
     listen_host: str = "127.0.0.1"
     listen_port: int = 0
     backend_host: str = "127.0.0.1"
@@ -61,6 +79,9 @@ class ServiceConfig:
 class Replica:
     index: int
     port: int
+    host: str = "127.0.0.1"
+    tap: Optional[str] = None
+    vm_root: Optional[Path] = None
     process: Optional[subprocess.Popen] = None
     healthy: bool = False
     restarts: int = 0
@@ -74,6 +95,7 @@ class Service:
     config: ServiceConfig
     replicas: dict[int, Replica] = field(default_factory=dict)
     router: Optional[Router] = None
+    network_ready: bool = False
 
 
 def _parse_manifest(path: Path) -> tuple[dict[str, Any], dict[str, ServiceConfig]]:
@@ -93,6 +115,22 @@ def _parse_manifest(path: Path) -> tuple[dict[str, Any], dict[str, ServiceConfig
             dis_args=[str(x) for x in item.get("dis_args", [])],
             listen=item.get("listen", "tcp!*!{port}"),
             shell=item.get("shell", "/dis/sh.dis"),
+            vm_bin=item.get("vm_bin", "/home/scott/Repo/harvey/util/9vm/9vm"),
+            vm_kernel=item.get("vm_kernel", "/tmp/9vm-inferno/ipc.elf"),
+            vm_image=item.get("vm_image", "/tmp/9vm-inferno/root.img"),
+            vm_cmd=item.get("vm_cmd",
+                            "bootargs=local!#9/0 nobootprompt=local console=0"),
+            vm_ram=int(item.get("vm_ram", 1024)),
+            payload=item.get("payload"),
+            guest_dis=item.get("guest_dis", "/n/host/payload.dis"),
+            network=NetworkConfig(
+                bridge=item.get("network", {}).get("bridge", "fleetbr0"),
+                host_ip=item.get("network", {}).get("host_ip", "10.0.0.1/24"),
+                guest_prefix=item.get("network", {}).get(
+                    "guest_prefix", "10.0.0."),
+                guest_start=int(item.get("network", {}).get("guest_start", 2)),
+                tap_prefix=item.get("network", {}).get("tap_prefix", "ft"),
+            ),
             listen_host=item.get("listen_host", "127.0.0.1"),
             listen_port=int(item.get("listen_port", 0)),
             backend_host=item.get("backend_host", "127.0.0.1"),
@@ -206,7 +244,7 @@ class Agent:
             replica = service.replicas[index]
             if replica.healthy:
                 out.append(Backend(
-                    host=service.config.backend_host,
+                    host=replica.host,
                     port=replica.port,
                     index=index,
                     healthy=True,
@@ -246,9 +284,79 @@ class Agent:
             for arg in config.command
         ]
 
+    def _ensure_network(self, service: Service) -> None:
+        config = service.config.network
+        if service.network_ready:
+            return
+        subprocess.run(["ip", "link", "set", "lo", "up"], check=False)
+        result = subprocess.run(
+            ["ip", "link", "show", config.bridge],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode != 0:
+            subprocess.run(
+                ["ip", "link", "add", config.bridge, "type", "bridge"],
+                check=True)
+            subprocess.run(
+                ["ip", "addr", "add", config.host_ip, "dev", config.bridge],
+                check=True)
+            subprocess.run(
+                ["ip", "link", "set", config.bridge, "up"], check=True)
+        service.network_ready = True
+
+    def _start_vm(self, service: Service, index: int, port: int) -> None:
+        config = service.config
+        net = config.network
+        self._ensure_network(service)
+        tap = f"{net.tap_prefix}{index}"
+        subprocess.run(["ip", "link", "del", tap],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            ["ip", "tuntap", "add", "dev", tap, "mode", "tap"], check=True)
+        subprocess.run(
+            ["ip", "link", "set", tap, "master", net.bridge], check=True)
+        subprocess.run(["ip", "link", "set", tap, "up"], check=True)
+
+        guest_ip = f"{net.guest_prefix}{net.guest_start + index}"
+        vm_root = self.state_dir / f"{config.name}-{index}-vm"
+        vm_root.mkdir(parents=True, exist_ok=True)
+        payload = Path(config.payload) if config.payload else None
+        if payload is not None:
+            (vm_root / "payload.dis").write_bytes(payload.read_bytes())
+        cmd = (f"listen -A tcp!*!{port} "
+               f"{{{config.guest_dis} {index}}}")
+        (vm_root / "net.conf").write_text(
+            f"ip={guest_ip}\nmask=255.255.255.0\ncmd={cmd}\n")
+
+        image = vm_root / "root.img"
+        shutil.copyfile(config.vm_image, image)
+        command = [
+            config.vm_bin, "-m", str(config.vm_ram), "-c", config.vm_cmd,
+            "-disk", str(image),
+            "-net-tap", tap,
+            "-r", str(vm_root),
+            config.vm_kernel,
+        ]
+        log_path = self.state_dir / f"{config.name}-{index}.log"
+        log_file = open(log_path, "ab", buffering=0)
+        process = subprocess.Popen(
+            command, stdout=log_file, stderr=subprocess.STDOUT,
+            start_new_session=True)
+        old = service.replicas.get(index)
+        restarts = old.restarts + 1 if old is not None else 0
+        service.replicas[index] = Replica(
+            index=index, port=port, host=guest_ip, tap=tap,
+            vm_root=vm_root, process=process, healthy=False,
+            restarts=restarts, started=time.monotonic(),
+            log_path=log_path, log_file=log_file)
+        log.info("%s[%d]: 9vm pid %d tap %s guest %s:%d",
+                 config.name, index, process.pid, tap, guest_ip, port)
+
     def _start_replica(self, service: Service, index: int) -> None:
         config = service.config
         port = config.base_port + index
+        if config.runtime == "9vm":
+            self._start_vm(service, index, port)
+            return
         command = self._command(service, port, index)
         env = os.environ.copy()
         env.update(config.env)
@@ -271,6 +379,7 @@ class Agent:
         service.replicas[index] = Replica(
             index=index,
             port=port,
+            host=config.backend_host,
             process=process,
             healthy=False,
             restarts=restarts,
@@ -299,6 +408,10 @@ class Agent:
                 except ProcessLookupError:
                     pass
                 process.wait(timeout=3)
+        if replica.tap is not None:
+            subprocess.run(["ip", "link", "del", replica.tap],
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
         if replica.log_file is not None:
             try:
                 replica.log_file.close()
@@ -328,7 +441,7 @@ class Agent:
                         continue
                     was = replica.healthy
                     healthy = await asyncio.to_thread(
-                        _probe, service.config.backend_host,
+                        _probe, replica.host,
                         replica.port, service.config.health)
                     replica.healthy = healthy
                     if healthy != was:
@@ -400,6 +513,7 @@ class Agent:
                 {
                     "index": index,
                     "port": replica.port,
+                    "host": replica.host,
                     "pid": replica.process.pid if replica.process else None,
                     "healthy": replica.healthy,
                     "restarts": replica.restarts,

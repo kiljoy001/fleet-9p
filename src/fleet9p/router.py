@@ -149,10 +149,6 @@ class Router:
     async def _handshake(self, reader: asyncio.StreamReader,
                          writer: asyncio.StreamWriter):
         """Negotiate and attach.  Return (backend_reader, backend_writer)."""
-        backend: Optional[Backend] = None
-        br: Optional[asyncio.StreamReader] = None
-        bw: Optional[asyncio.StreamWriter] = None
-        fixed = False
         tried: set[tuple[str, int]] = set()
 
         while True:
@@ -167,44 +163,17 @@ class Router:
                 continue
 
             if isinstance(message, Tauth):
-                while True:
-                    backend = self._pick(message.uname, message.aname, tried)
-                    if backend is None:
-                        _write_frame(writer, encode_message(
-                            Rerror(ename="no healthy backends",
-                                   tag=message.tag)))
-                        await writer.drain()
-                        return None
-                    tried.add(backend.key)
-                    try:
-                        br, bw = await self._connect(backend)
-                        break
-                    except Exception as exc:
-                        log.warning("%s: connect %s: %s",
-                                    self.config.name, backend.address, exc)
-                        self.failures += 1
-                        backend = None
-                fixed = True
-                _write_frame(bw, frame)
-                await bw.drain()
-                reply_frame = await _read_frame(br)
-                _write_frame(writer, reply_frame)
+                # The fleet's backends are anonymous.  Answer locally so
+                # an auth-aware client proceeds straight to Tattach; do
+                # not open a backend connection that would then be torn
+                # down on the Rerror.
+                _write_frame(writer, encode_message(
+                    Rerror(ename="authentication not required",
+                           tag=message.tag)))
                 await writer.drain()
                 continue
 
             if isinstance(message, Tattach):
-                if fixed and bw is not None:
-                    # Keep the auth connection for the attach.
-                    _write_frame(bw, frame)
-                    await bw.drain()
-                    reply_frame = await _read_frame(br)
-                    reply = decode_message(reply_frame)
-                    _write_frame(writer, reply_frame)
-                    await writer.drain()
-                    if isinstance(reply, Rattach):
-                        return br, bw
-                    return None
-
                 last_error: Optional[bytes] = None
                 while True:
                     chosen = self._pick(message.uname, message.aname, tried)
@@ -233,8 +202,6 @@ class Router:
                     if isinstance(reply, Rattach):
                         _write_frame(writer, reply_frame)
                         await writer.drain()
-                        log.debug("%s: client -> %s",
-                                  self.config.name, chosen.address)
                         return br, bw
                     last_error = reply_frame
                     _close(bw)

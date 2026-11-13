@@ -1,0 +1,29 @@
+{
+  "services": {
+    "payload": {
+      "runtime": "9vm",
+      "replicas": 2,
+      "base_port": 5750,
+      "listen_host": "0.0.0.0",
+      "listen_port": 5662,
+      "policy": "round-robin",
+      "vm_bin": "/home/scott/Repo/harvey/util/9vm/9vm",
+      "vm_kernel": "/tmp/9vm-inferno/ipc.elf",
+      "vm_image": "/tmp/9vm-inferno/root.img",
+      "payload": "/home/scott/Repo/fleet-9p/dis/payload.dis",
+      "guest_dis": "/n/host/payload.dis",
+      "network": {
+        "bridge": "fleetbr0",
+        "host_ip": "10.0.0.1/24",
+        "guest_prefix": "10.0.0.",
+        "guest_start": 2,
+        "tap_prefix": "ft"
+      },
+      "health": {
+        "path": "status",
+        "timeout": 8.0
+      },
+      "vm_ram": 512
+    }
+  }
+}
