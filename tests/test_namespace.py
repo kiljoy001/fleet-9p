@@ -183,6 +183,31 @@ def test_agent_creates_and_removes_a_tile_over_9p(tmp_path: Path) -> None:
         _stop(agent, sock, loop, thread)
 
 
+def test_bad_pod_is_rejected_at_clunk(tmp_path: Path) -> None:
+    agent, sock, port, loop, thread, _base = _start(tmp_path)
+    try:
+        with Client.connect_tcp("127.0.0.1", port, timeout=5) as client:
+            client.negotiate()
+            client.attach(fid=0)
+            _wait(lambda: b"name=base" in _read(client, "apps"))
+
+            client.walk(0, 1, "pods")
+            client.create(1, "broken", 0o666, int(OWRITE))
+            client.write(1, b"name=broken\nbase_port=not-a-number\n")
+            try:
+                client.clunk(1)
+            except Exception as exc:
+                assert "invalid" in str(exc) or "not-a-number" in str(exc)
+            else:
+                raise AssertionError("bad pod was accepted")
+
+            assert "broken" not in agent.services
+            assert b"name=broken" not in _read(client, "apps")
+            assert not (tmp_path / "pods" / "broken.pod").exists()
+    finally:
+        _stop(agent, sock, loop, thread)
+
+
 def test_control_socket_apply_and_delete(tmp_path: Path) -> None:
     agent, sock, port, loop, thread, base = _start(tmp_path)
     try:
