@@ -89,6 +89,8 @@ def ctl(argv: Optional[list[str]] = None) -> int:
     scale.add_argument("service")
     scale.add_argument("replicas", type=int)
     sub.add_parser("reload", help="re-read the pod files")
+    restart = sub.add_parser("restart", help="restart every replica of a service")
+    restart.add_argument("service")
     sub.add_parser("stop", help="stop the daemon")
 
     args = parser.parse_args(argv)
@@ -100,6 +102,8 @@ def ctl(argv: Optional[list[str]] = None) -> int:
                    "replicas": args.replicas}
     elif args.command == "reload":
         request = {"cmd": "reload"}
+    elif args.command == "restart":
+        request = {"cmd": "restart", "service": args.service}
     else:
         request = {"cmd": "stop"}
 

@@ -44,11 +44,15 @@ RADICALE_CONFIG=/path/to/radicale/config \
 
 The script writes `calendar/index`, `calendar/<date>` and
 `calendar.status` into `apps/calendar/data` using the radicale-9p
-snapshot renderer.  Restart or reload the calendar pod after a sync:
+snapshot renderer.  Restart the calendar replicas after a sync so each guest copies the new
+data:
 
 ```sh
-.venv/bin/fleetctl reload
+.venv/bin/fleetctl restart calendar
 ```
+
+`reload` only re-reads pod definitions; it does not restart a healthy
+replica.
 
 ## Custom apps
 

@@ -583,6 +583,15 @@ class Agent:
             async with self._lock:
                 await self._reload()
             return {"ok": True, "services": self.status()}
+        if command == "restart":
+            name = request["service"]
+            service = self.services.get(name)
+            if service is None:
+                return {"ok": False, "error": f"unknown service {name}"}
+            async with self._lock:
+                for index in sorted(list(service.replicas)):
+                    self._restart_replica(service, index)
+            return {"ok": True, "service": self._service_status(service)}
         if command == "stop":
             self._stop.set()
             return {"ok": True}
