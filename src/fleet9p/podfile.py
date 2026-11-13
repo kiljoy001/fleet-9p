@@ -36,7 +36,7 @@ DEFAULTS = {
     "dis": "/dis/payload.dis",
     "shell": "/dis/sh.dis",
     "listen": "tcp!*!{port}",
-    "vm_bin": "/home/scott/Repo/harvey/util/9vm/9vm",
+    "vm_bin": "/home/scott/Repo/9vm/9vm",
     "vm_kernel": "/tmp/9vm-inferno/ipc.elf",
     "vm_image": "/tmp/9vm-inferno/root.img",
     "vm_cmd": "bootargs=local!#9/0 nobootprompt=local console=0",

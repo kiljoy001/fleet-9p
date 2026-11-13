@@ -94,7 +94,7 @@ base_port=5750
 listen_host=0.0.0.0
 listen_port=5662
 
-vm.bin=/home/scott/Repo/harvey/util/9vm/9vm
+vm.bin=/home/scott/Repo/9vm/9vm
 vm.kernel=/tmp/9vm-inferno/ipc.elf
 vm.image=/tmp/9vm-inferno/root.img
 vm.ram=512
@@ -167,7 +167,7 @@ instances behind the same endpoint.
 
 `runtime: "9vm"` is the real deployment path: one native Purgatorio guest
 per replica, using the virtio-net driver from
-`harvey/util/9vm/inferno`.
+`9vm/inferno`.
 
 For every replica the agent:
 

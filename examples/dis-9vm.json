@@ -7,7 +7,7 @@
       "listen_host": "0.0.0.0",
       "listen_port": 5662,
       "policy": "round-robin",
-      "vm_bin": "/home/scott/Repo/harvey/util/9vm/9vm",
+      "vm_bin": "/home/scott/Repo/9vm/9vm",
       "vm_kernel": "/tmp/9vm-inferno/ipc.elf",
       "vm_image": "/tmp/9vm-inferno/root.img",
       "payload": "/home/scott/Repo/fleet-9p/dis/payload.dis",

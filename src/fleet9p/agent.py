@@ -59,7 +59,7 @@ class ServiceConfig:
     dis_args: list[str] = field(default_factory=list)
     listen: str = "tcp!*!{port}"
     shell: str = "/dis/sh.dis"
-    vm_bin: str = "/home/scott/Repo/harvey/util/9vm/9vm"
+    vm_bin: str = "/home/scott/Repo/9vm/9vm"
     vm_kernel: str = "/tmp/9vm-inferno/ipc.elf"
     vm_image: str = "/tmp/9vm-inferno/root.img"
     vm_cmd: str = "bootargs=local!#9/0 nobootprompt=local console=0"
@@ -120,7 +120,7 @@ def _parse_manifest(path: Path
             dis_args=[str(x) for x in item.get("dis_args", [])],
             listen=item.get("listen", "tcp!*!{port}"),
             shell=item.get("shell", "/dis/sh.dis"),
-            vm_bin=item.get("vm_bin", "/home/scott/Repo/harvey/util/9vm/9vm"),
+            vm_bin=item.get("vm_bin", "/home/scott/Repo/9vm/9vm"),
             vm_kernel=item.get("vm_kernel", "/tmp/9vm-inferno/ipc.elf"),
             vm_image=item.get("vm_image", "/tmp/9vm-inferno/root.img"),
             vm_cmd=item.get("vm_cmd",
