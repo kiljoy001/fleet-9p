@@ -34,6 +34,7 @@ class HealthConfig:
     uname: str = ""
     aname: str = ""
     timeout: float = 2.0
+    failures: int = 3
 
 
 @dataclass
@@ -85,6 +86,7 @@ class Replica:
     vm_root: Optional[Path] = None
     process: Optional[subprocess.Popen] = None
     healthy: bool = False
+    failures: int = 0
     restarts: int = 0
     started: float = 0.0
     log_path: Optional[Path] = None
@@ -146,6 +148,7 @@ def _parse_manifest(path: Path
                 uname=health.get("uname", ""),
                 aname=health.get("aname", ""),
                 timeout=float(health.get("timeout", 2.0)),
+                failures=int(health.get("failures", 3)),
             ),
         )
     return raw, services, sources
@@ -186,8 +189,31 @@ class Agent:
         self._control: Optional[asyncio.AbstractServer] = None
         self._lock = asyncio.Lock()
 
+    def _reap_stale(self) -> None:
+        """Kill 9vm children left behind by an interrupted daemon."""
+        root = str(self.state_dir.resolve())
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                raw = (entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+            args = [a.decode(errors="ignore") for a in raw.split(b"\0") if a]
+            if not args or Path(args[0]).name != "9vm":
+                continue
+            if not any(a == root or a.startswith(root + os.sep)
+                       for a in args):
+                continue
+            try:
+                os.kill(int(entry.name), signal.SIGTERM)
+                log.warning("reaped stale 9vm pid %s", entry.name)
+            except OSError:
+                pass
+
     async def start(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
+        self._reap_stale()
         self.raw, configs, self.sources = _parse_manifest(self.manifest_path)
         for name, config in configs.items():
             service = Service(config=config)
@@ -355,6 +381,16 @@ class Agent:
         log.info("%s[%d]: 9vm pid %d tap %s guest %s:%d",
                  config.name, index, process.pid, tap, guest_ip, port)
 
+    def _restart_replica(self, service: Service, index: int) -> None:
+        old = service.replicas.get(index)
+        restarts = old.restarts if old is not None else 0
+        self._stop_replica(service, index)
+        if index < service.config.replicas:
+            self._start_replica(service, index)
+            replica = service.replicas.get(index)
+            if replica is not None:
+                replica.restarts = restarts + 1
+
     def _start_replica(self, service: Service, index: int) -> None:
         config = service.config
         port = config.base_port + index
@@ -448,6 +484,20 @@ class Agent:
                         _probe, replica.host,
                         replica.port, service.config.health)
                     replica.healthy = healthy
+                    if healthy:
+                        replica.failures = 0
+                    else:
+                        replica.failures += 1
+                        if (replica.failures >= service.config.health.failures
+                                and index < service.config.replicas):
+                            if (time.monotonic() - replica.started <
+                                    self.restart_delay):
+                                continue
+                            log.warning(
+                                "%s[%d]: %d failed health checks, restarting",
+                                service.config.name, index, replica.failures)
+                            self._restart_replica(service, index)
+                            continue
                     if healthy != was:
                         log.info("%s[%d]: %s", service.config.name, index,
                                  "healthy" if healthy else "unhealthy")
@@ -524,6 +574,7 @@ class Agent:
                     "host": replica.host,
                     "pid": replica.process.pid if replica.process else None,
                     "healthy": replica.healthy,
+                    "failures": replica.failures,
                     "restarts": replica.restarts,
                 }
                 for index, replica in sorted(service.replicas.items())

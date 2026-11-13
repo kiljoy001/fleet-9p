@@ -245,6 +245,25 @@ mount -A tcp!127.0.0.1!5657 /n/cal       # Inferno / 9front
 - A dead backend closes its clients; the client reconnects and the router
   selects a healthy replica.
 
+## Failure behavior
+
+- The router only selects replicas whose last health probe passed.  A
+  failed replica is drained immediately for **new** attaches.
+- After `health.failures` consecutive failed probes (default 3), the pod is
+  restarted even if the VM process is still alive: the old VM is killed, its
+  tap is removed, and a fresh VM gets a new private root image.
+- If the process exits by itself, it is restarted after the agent's
+  `restart_delay` (default 1 s).
+- A connection that was already attached to the failed replica is closed.
+  The client sees EOF and must reconnect; the new attach is routed to a
+  healthy replica.
+- If every replica is unhealthy, `Tattach` returns
+  `Rerror: no healthy backends` until one recovers or restarts.
+- `fleetctl status` reports `healthy`, consecutive `failures`, and
+  `restarts` per replica.
+- If the daemon itself dies, systemd restarts it; on startup it reaps stale
+  `9vm` processes whose `-r` root is under the daemon's state directory.
+
 ## Limits
 
 - Single host: replicas are local processes (host commands or hosted `emu-g`).

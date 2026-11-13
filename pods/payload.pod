@@ -27,3 +27,4 @@ network.tap_prefix=ft
 
 health.path=status
 health.timeout=8
+health.failures=3

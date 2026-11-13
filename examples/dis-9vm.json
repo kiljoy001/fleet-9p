@@ -21,7 +21,8 @@
       },
       "health": {
         "path": "status",
-        "timeout": 8.0
+        "timeout": 8.0,
+        "failures": 3
       },
       "vm_ram": 512
     }

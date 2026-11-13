@@ -168,3 +168,63 @@ health.timeout=1
         thread.join(timeout=10)
         loop.close()
     assert not thread.is_alive()
+
+
+def test_agent_restarts_on_liveness_failure(tmp_path: Path) -> None:
+    base = _free_base(2)
+    pods = tmp_path / "pods"
+    pods.mkdir()
+    pod = pods / "test.pod"
+    pod.write_text(f"""name=test
+replicas=1
+base_port={base}
+listen_host=127.0.0.1
+listen_port=0
+runtime=process
+command=sleep 300
+health.path=status
+health.timeout=0.2
+health.failures=2
+""")
+    sock = tmp_path / "fleetd.sock"
+    state = tmp_path / "state"
+    agent = Agent(pods, sock, state, interval=0.2, restart_delay=0.1)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(
+        target=lambda: loop.run_until_complete(agent.start()), daemon=True)
+    thread.start()
+    try:
+        _wait(lambda: sock.exists())
+        _wait(lambda: len(agent.services["test"].replicas) == 1)
+        first = agent.services["test"].replicas[0].process.pid
+        _wait(lambda: agent.services["test"].replicas[0].restarts >= 1,
+              timeout=10)
+        replica = agent.services["test"].replicas[0]
+        assert replica.process is not None
+        assert replica.process.pid != first
+        assert replica.failures == 0 or replica.failures < 2
+    finally:
+        _ctl(sock, {"cmd": "stop"})
+        thread.join(timeout=10)
+        loop.close()
+    assert not thread.is_alive()
+
+
+def test_reap_stale_9vm(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    fake = tmp_path / "9vm"
+    shutil.copy2("/bin/sleep", fake)
+    state = tmp_path / "state"
+    state.mkdir()
+    proc = subprocess.Popen([str(fake), "300", "-r", str(state / "old-vm")])
+    agent = Agent(tmp_path / "unused.pod", tmp_path / "unused.sock", state)
+    try:
+        agent._reap_stale()
+        proc.wait(timeout=5)
+        assert proc.returncode is not None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)

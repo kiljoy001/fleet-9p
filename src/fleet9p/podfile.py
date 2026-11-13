@@ -59,6 +59,7 @@ KNOWN = {
     "vm_kernel", "vm.kernel", "vm_image", "vm.image", "vm_cmd",
     "vm.cmd", "vm_ram", "vm.ram", "emu_root", "emu.root", "emu_bin",
     "emu.bin", "port.base", "health.path", "health.uname",
+    "health.failures",
     "health.aname", "health.timeout", "network.bridge",
     "network.host_ip", "network.guest_prefix", "network.guest_start",
     "network.tap_prefix",
@@ -140,6 +141,7 @@ def _service(rec: dict[str, str], source: str) -> dict[str, Any]:
             "aname": rec.get("health.aname", ""),
             "timeout": float(rec.get("health.timeout",
                                      DEFAULTS["health.timeout"])),
+            "failures": int(rec.get("health.failures", 3)),
         },
     }
 
