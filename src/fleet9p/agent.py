@@ -70,6 +70,7 @@ class ServiceConfig:
     data: Optional[str] = None
     network: NetworkConfig = field(default_factory=NetworkConfig)
     network_auto: bool = True
+    persistent: bool = False
     listen_host: str = "127.0.0.1"
     listen_port: int = 0
     backend_host: str = "127.0.0.1"
@@ -135,6 +136,7 @@ def _parse_manifest(path: Path
             data=item.get("data"),
             network_auto=bool(item["network_auto"])
             if "network_auto" in item else "network" not in item,
+            persistent=bool(item.get("persistent", False)),
             network=NetworkConfig(
                 bridge=item.get("network", {}).get("bridge", "fleetbr0"),
                 host_ip=item.get("network", {}).get("host_ip", "10.0.0.1/24"),
@@ -388,8 +390,16 @@ class Agent:
         (vm_root / "net.conf").write_text(
             f"ip={guest_ip}\nmask=255.255.255.0\ncmd={cmd}\n")
 
-        image = vm_root / "root.img"
-        shutil.copyfile(config.vm_image, image)
+        if config.persistent:
+            if config.replicas > 1:
+                log.warning("%s: persistent image with replicas > 1 is unsafe",
+                            config.name)
+            image = self.state_dir / f"{config.name}.img"
+            if not image.exists():
+                shutil.copyfile(config.vm_image, image)
+        else:
+            image = vm_root / "root.img"
+            shutil.copyfile(config.vm_image, image)
         command = [
             config.vm_bin, "-m", str(config.vm_ram), "-c", config.vm_cmd,
             "-disk", str(image),

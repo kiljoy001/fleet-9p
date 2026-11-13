@@ -54,6 +54,49 @@ data:
 `reload` only re-reads pod definitions; it does not restart a healthy
 replica.
 
+## Notes
+
+Notes is the first writable Limbo app, not an `export` wrapper:
+
+```text
+apps/notes/notesfs.b
+apps/notes/notesfs.dis   (built)
+apps/notes.pod
+```
+
+`notesfs` creates `/notes` in the guest root, writes `/notes/status` and
+`/notes/README`, and calls `sys->export(fd, "/notes", EXPASYNC)`.  The
+client creates one file per note; the filename is the title and the file
+body is plain text.  It is a normal writable 9P tree.
+
+The pod sets `persistent=true` and `replicas=1`.  The agent keeps a
+persistent root image at `state/notes.img` and reuses it across VM and
+daemon restarts, so notes survive a restart.  A second replica would
+share that image and must not be used for stateful data.
+
+Build and run:
+
+```sh
+make -C apps/notes
+unshare -Urn .venv/bin/fleetd --manifest apps/
+9p -a 'tcp!127.0.0.1!5666' read /status
+```
+
+Creating and writing a note is ordinary 9P:
+
+```text
+Tcreate <root> "note1" 0666 OWRITE
+Twrite "first note
+"
+Tread  "first note
+"
+```
+
+The tablet still needs its Notes portal: a `TileView` of note files, a
+detail/editor, and `p9_create`/`p9_remove` in the Wada client.  The
+existing native Notes view is a single scratchpad; the portal is the
+multi-note UI over this service.
+
 ## Custom apps
 
 A custom app is a Limbo program that calls `sys->export(fd, dir,

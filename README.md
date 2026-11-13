@@ -223,7 +223,8 @@ catalog uses it to run `/dis/export.dis`.
 
 `apps/` is an app catalog.  An app is a pod, a data tree, and a Dis server.
 The calendar and files apps use Inferno's `export` Dis application to serve
-their data trees:
+their data trees; `apps/notes` is a writable Limbo service with a persistent
+9vm image.
 
 ```sh
 unshare -Urn .venv/bin/fleetd --manifest apps/
