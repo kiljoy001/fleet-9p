@@ -1,0 +1,13 @@
+[Unit]
+Description=fleet-9p declarative 9P service supervisor
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/scott/Repo/fleet-9p
+ExecStart=/home/scott/Repo/fleet-9p/.venv/bin/fleetd --manifest %h/.config/fleetd/manifest.json --socket %h/.local/state/fleetd/fleetd.sock --state %h/.local/state/fleetd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

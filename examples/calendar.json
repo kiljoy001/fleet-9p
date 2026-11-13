@@ -1,0 +1,25 @@
+{
+  "services": {
+    "calendar": {
+      "replicas": 3,
+      "base_port": 5710,
+      "listen_host": "127.0.0.1",
+      "listen_port": 5657,
+      "policy": "round-robin",
+      "command": [
+        "/home/scott/Repo/radicale-9p/.venv/bin/radicale-9p",
+        "--config", "/home/scott/Repo/radicale/config",
+        "--user", "scott",
+        "--default-user", "scott",
+        "--host", "127.0.0.1",
+        "--port", "{port}",
+        "--tz", "America/Los_Angeles"
+      ],
+      "health": {
+        "path": "calendar.status",
+        "uname": "scott",
+        "timeout": 2.0
+      }
+    }
+  }
+}

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fleet-9p"
+version = "0.1.0"
+description = "Declarative replicas and a 9P router for a service fleet"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["python-9p>=0.2.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=7.0"]
+
+[project.scripts]
+fleetd = "fleet9p.cli:main"
+fleetctl = "fleet9p.cli:ctl"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
