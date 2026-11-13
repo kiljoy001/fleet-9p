@@ -50,7 +50,7 @@ fleet/notes/status
 ```
 
 `fleet/apps` is rebuilt from the live pods: the calendar files entry
-above becomes a Calendar tile, the notes entry becomes a Notes tile, and
+above becomes a Calendar tile, the notes entry becomes a Notebook tile, and
 so on.  A pod with no `app.*` keys is infrastructure and does not get a
 tile.
 

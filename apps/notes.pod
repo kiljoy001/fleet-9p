@@ -17,7 +17,7 @@ payload=/home/scott/Repo/fleet-9p/apps/notes/notesfs.dis
 guest_dis=/n/host/payload.dis
 persistent=true
 
-app.title=Notes
+app.title=Notebook
 app.snap=fleet/notes/status
 
 health.path=notes/status
