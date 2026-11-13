@@ -208,6 +208,34 @@ def test_bad_pod_is_rejected_at_clunk(tmp_path: Path) -> None:
         _stop(agent, sock, loop, thread)
 
 
+def test_launcher_tile_needs_no_replicas(tmp_path: Path) -> None:
+    agent, sock, port, loop, thread, _base = _start(tmp_path)
+    try:
+        with Client.connect_tcp("127.0.0.1", port, timeout=5) as client:
+            client.negotiate()
+            client.attach(fid=0)
+            _wait(lambda: b"name=base" in _read(client, "apps"))
+
+            text = """schema=fleet
+kind=pod
+name=weather
+replicas=0
+app.title=Weather
+app.dis=/dis/wada/weather.dis
+app.mode=once
+"""
+            _write_new(client, "pods", "weather", text.encode())
+
+            _wait(lambda: "weather" in agent.services)
+            assert not agent.services["weather"].replicas
+            apps = _read(client, "apps").decode()
+            assert "name=weather" in apps
+            assert "dis=/dis/wada/weather.dis" in apps
+            assert "mode=once" in apps
+    finally:
+        _stop(agent, sock, loop, thread)
+
+
 def test_control_socket_apply_and_delete(tmp_path: Path) -> None:
     agent, sock, port, loop, thread, base = _start(tmp_path)
     try:

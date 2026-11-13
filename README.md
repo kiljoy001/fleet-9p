@@ -295,6 +295,11 @@ app.context=calendar:
 (`calendar:`, `files:...`).  A pod without `app.*` is infrastructure only
 and gets no home tile.
 
+A tile can also be a plain launcher for a local Dis program: set
+`replicas=0` and `app.mode=once` with `app.dis` pointing at the program.
+No backend starts, but the tile is published and tapping it launches the
+program the same way a local registry entry does.
+
 
 ## Use
 
