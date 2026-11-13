@@ -3,10 +3,11 @@ implement Notesfs;
 #
 # Writable notes service.
 #
-# listen runs this with the connection on fd 0/1.  The service creates a
-# directory in the guest root and exports it, so the client can create,
-# read, write and remove ordinary note files.  The guest root is on the
-# pod's persistent root image, so the notes survive a replica restart.
+# listen runs this with the connection on fd 0/1.  The service creates
+# /srv/notes in the guest root and exports /srv, so the fleet namespace
+# sees a "notes" directory and does not collide with other apps.  The
+# guest root is on the pod's persistent root image, so notes survive a
+# replica restart.
 #
 include "sys.m";
 	sys: Sys;
@@ -20,6 +21,12 @@ Notesfs: module {
 stderr(): ref Sys->FD
 {
 	return sys->fildes(2);
+}
+
+mkdir(path: string)
+{
+	if(sys->create(path, Sys->OREAD, Sys->DMDIR|8r777) == nil)
+		;	# already exists
 }
 
 put(path, text: string)
@@ -40,12 +47,12 @@ init(nil: ref Draw->Context, args: list of string)
 {
 	sys = load Sys Sys->PATH;
 
-	if(sys->create("/notes", Sys->OREAD, Sys->DMDIR|8r777) == nil)
-		;	# already exists
+	mkdir("/srv");
+	mkdir("/srv/notes");
 
-	put("/notes/status", "ok\n");
-	put("/notes/README", "One file per note.  The filename is the title.\n");
+	put("/srv/notes/status", "ok\n");
+	put("/srv/notes/README", "One file per note.  The filename is the title.\n");
 
-	if(sys->export(sys->fildes(0), "/notes", Sys->EXPASYNC) < 0)
+	if(sys->export(sys->fildes(0), "/srv", Sys->EXPASYNC) < 0)
 		sys->fprint(stderr(), "notesfs: export: %r\n");
 }

@@ -17,6 +17,10 @@ vm.ram=512
 data=/home/scott/Repo/fleet-9p/apps/calendar/data
 guest_cmd=listen -A tcp!*!{port} {/dis/export.dis -a /n/host/data}
 
+app.title=Calendar
+app.context=calendar:
+app.snap=fleet/calendar.status
+
 health.path=calendar.status
 health.timeout=8
 health.failures=3

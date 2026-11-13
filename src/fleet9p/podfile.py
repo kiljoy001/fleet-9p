@@ -56,6 +56,7 @@ KNOWN = {
     "backend_host", "msize", "env", "emu_root", "emu_bin", "dis",
     "shell", "listen", "listen.addr", "payload", "payload.args",
     "guest_cmd", "data", "persistent",
+    "app.title", "app.dis", "app.mode", "app.context", "app.snap",
     "payload.guest", "dis_args", "guest_dis", "vm_bin", "vm.bin",
     "vm_kernel", "vm.kernel", "vm_image", "vm.image", "vm_cmd",
     "vm.cmd", "vm_ram", "vm.ram", "emu_root", "emu.root", "emu_bin",
@@ -118,6 +119,13 @@ def _service(rec: dict[str, str], source: str) -> dict[str, Any]:
         "guest_cmd": rec.get("guest_cmd") or None,
         "data": rec.get("data") or None,
         "persistent": rec.get("persistent", "").lower() in ("1", "true", "yes"),
+        "app": {
+            "title": rec.get("app.title") or None,
+            "dis": rec.get("app.dis") or None,
+            "mode": rec.get("app.mode", "service"),
+            "context": rec.get("app.context") or "",
+            "snap": rec.get("app.snap") or "",
+        },
         "vm_bin": _pick(rec, "vm_bin", "vm.bin",
                         default=DEFAULTS["vm_bin"]),
         "vm_kernel": _pick(rec, "vm_kernel", "vm.kernel",
@@ -193,7 +201,9 @@ def parse_text(text: str, source: str = "<pod>") -> dict[str, Any]:
     return {"services": services}
 
 
-def load_pods(path: Path) -> tuple[dict[str, Any], dict[str, Path]]:
+def load_pods(path: Path,
+              allow_empty: bool = False
+              ) -> tuple[dict[str, Any], dict[str, Path]]:
     """Return (manifest dict, {service: source file})."""
     if path.is_dir():
         merged: dict[str, Any] = {"services": {}}
@@ -202,6 +212,8 @@ def load_pods(path: Path) -> tuple[dict[str, Any], dict[str, Path]]:
                  if p.is_file() and (p.suffix in SUFFIXES or
                                      p.suffix == ".json")]
         if not files:
+            if allow_empty:
+                return merged, sources
             raise ValueError(f"{path}: no pod files")
         for file in files:
             if file.suffix == ".json":

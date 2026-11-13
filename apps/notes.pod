@@ -17,6 +17,9 @@ payload=/home/scott/Repo/fleet-9p/apps/notes/notesfs.dis
 guest_dis=/n/host/payload.dis
 persistent=true
 
-health.path=status
+app.title=Notes
+app.snap=fleet/notes/status
+
+health.path=notes/status
 health.timeout=8
 health.failures=3

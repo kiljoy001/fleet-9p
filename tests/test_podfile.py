@@ -48,6 +48,30 @@ base_port=5701
     assert "replicas=4" not in rewritten.split("---")[0]
 
 
+def test_app_tile_metadata() -> None:
+    text = """name=calendar
+base_port=5760
+app.title=Calendar
+app.dis=calendar
+app.snap=fleet/calendar.status
+app.context=calendar:
+"""
+    cfg = parse_text(text)["services"]["calendar"]
+    assert cfg["app"] == {
+        "title": "Calendar",
+        "dis": "calendar",
+        "mode": "service",
+        "snap": "fleet/calendar.status",
+        "context": "calendar:",
+    }
+
+
+def test_empty_pod_directory_is_allowed_when_requested(tmp_path: Path) -> None:
+    raw, sources = load_pods(tmp_path, allow_empty=True)
+    assert raw == {"services": {}}
+    assert sources == {}
+
+
 def test_directory_pods(tmp_path: Path) -> None:
     (tmp_path / "a.pod").write_text("name=a\nbase_port=5700\n")
     (tmp_path / "b.txt").write_text(

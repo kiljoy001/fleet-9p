@@ -16,6 +16,9 @@ vm.ram=512
 data=/home/scott/Repo/fleet-9p/apps/files/data
 guest_cmd=listen -A tcp!*!{port} {/dis/export.dis -a /n/host/data}
 
-health.path=status
+app.title=Files
+app.snap=fleet/files.status
+
+health.path=files.status
 health.timeout=8
 health.failures=3

@@ -48,6 +48,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--socket", type=Path, default=DEFAULT_SOCKET)
     parser.add_argument("--state", type=Path, default=DEFAULT_STATE)
     parser.add_argument("--interval", type=float, default=2.0)
+    parser.add_argument("--namespace-host", default="127.0.0.1",
+                        help="fleet 9P namespace address (tablet fleet.addr)")
+    parser.add_argument("--namespace-port", type=int, default=5655,
+                        help="fleet 9P namespace port (0 disables it)")
     args = parser.parse_args(argv)
 
     if not args.manifest.exists():
@@ -58,7 +62,9 @@ def main(argv: Optional[list[str]] = None) -> int:
               file=sys.stderr)
         print(SAMPLE, file=sys.stderr)
         return 1
-    run_agent(args.manifest, args.socket, args.state, interval=args.interval)
+    run_agent(args.manifest, args.socket, args.state, interval=args.interval,
+              namespace_host=args.namespace_host,
+              namespace_port=args.namespace_port)
     return 0
 
 
@@ -91,6 +97,11 @@ def ctl(argv: Optional[list[str]] = None) -> int:
     sub.add_parser("reload", help="re-read the pod files")
     restart = sub.add_parser("restart", help="restart every replica of a service")
     restart.add_argument("service")
+    apply = sub.add_parser("apply", help="apply a pod file and publish a tile")
+    apply.add_argument("pod", type=Path)
+    delete = sub.add_parser("delete", help="delete an agent-created pod")
+    delete.add_argument("service")
+    sub.add_parser("apps", help="print the fleet app registry")
     sub.add_parser("stop", help="stop the daemon")
 
     args = parser.parse_args(argv)
@@ -104,6 +115,15 @@ def ctl(argv: Optional[list[str]] = None) -> int:
         request = {"cmd": "reload"}
     elif args.command == "restart":
         request = {"cmd": "restart", "service": args.service}
+    elif args.command == "apply":
+        if not args.pod.is_file():
+            raise SystemExit(f"fleetctl: no pod file at {args.pod}")
+        request = {"cmd": "apply", "name": args.pod.stem,
+                   "text": args.pod.read_text()}
+    elif args.command == "delete":
+        request = {"cmd": "delete", "service": args.service}
+    elif args.command == "apps":
+        request = {"cmd": "apps"}
     else:
         request = {"cmd": "stop"}
 

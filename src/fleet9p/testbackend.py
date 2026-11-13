@@ -26,9 +26,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--id", default="backend")
+    parser.add_argument("--dir", default="",
+                        help="namespace the tree under this directory")
     parser.add_argument("--host", default="127.0.0.1")
     args = parser.parse_args(argv)
-    server = FileServer(tree(args.id), host=args.host, port=args.port)
+    root = tree(args.id)
+    if args.dir:
+        # Mirror a real app: one named subtree plus <dir>.status, so
+        # several backends can share a merged fleet namespace.
+        root = Node.directory("", [
+            Node.directory(args.dir, list(root.children.values())),
+            Node.file(f"{args.dir}.status", b"2 days \xc2\xb7 1 events\n"),
+        ])
+    server = FileServer(root, host=args.host, port=args.port)
     with server:
         server.serve_forever()
     return 0

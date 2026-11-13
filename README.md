@@ -228,13 +228,72 @@ their data trees; `apps/notes` is a writable Limbo service with a persistent
 
 ```sh
 unshare -Urn .venv/bin/fleetd --manifest apps/
-9p -a 'tcp!127.0.0.1!5664' read /calendar.status
-9p -a 'tcp!127.0.0.1!5665' read /hello.txt
+9p -a 'tcp!127.0.0.1!5655' read /apps       # the tablet registry
+9p -a 'tcp!127.0.0.1!5655' read /calendar.status
+9p -a 'tcp!127.0.0.1!5655' read /files/hello.txt
 ```
+
+An app namespaces its own tree.  The calendar exports `calendar/` and
+`calendar.status`; the files app exports `files/` and `files.status`; the
+notes service exports `notes/`.  The fleet namespace merges those roots at
+the top level, so there are no per-service prefixes for the client to know.
 
 `apps/calendar/data` is rendered from Radicale by
 `./apps/sync-calendar.sh`.  See `apps/README.md` for the layout and how to
 add a custom Dis app.
+
+## Fleet namespace
+
+`fleetd --namespace-port 5655` publishes one 9P tree for the tablet.
+The listener is on `127.0.0.1` by default; add `--namespace-host 0.0.0.0`
+or a veth address for a tablet on another host.  The daemon writes the
+resulting address to `state/fleet.addr`; put that line in the tablet's
+`tab/fleet.addr`.
+
+```text
+/apps                 libtab app registry, rendered from live pods
+/pods                 pod definitions
+/pods/<name>          write to create/update; remove to delete
+/ctl                  write scale/restart/delete/reload commands
+/status               fleet summary
+/calendar/...         merged service roots
+/calendar.status
+```
+
+An agent creates a tile by writing a pod file to `/pods/<name>`:
+
+```text
+Tcreate /pods "weather" 0666 OWRITE
+Twrite "schema=fleet\nname=weather\nruntime=9vm\n..."
+Tclunk
+```
+
+`base_port` is optional for a created pod; the agent picks a free range.
+`/apps` gains the tile as soon as the pod is applied, and removing
+`/pods/weather` stops its replicas and removes the tile.  Deleting a
+`persistent=true` pod keeps its `state/<name>.img`, so recreating the same
+name restores the data.  The same commands are available from a shell:
+
+```sh
+.venv/bin/fleetctl apply weather.pod
+.venv/bin/fleetctl apps
+.venv/bin/fleetctl delete weather
+```
+
+A pod becomes a tile when it has any `app.*` key:
+
+```text
+app.title=Weather
+app.dis=weather
+app.mode=service
+app.snap=fleet/weather.status
+app.context=calendar:
+```
+
+`app.title`/`app.dis` are required to opt in.  `app.snap` defaults to
+`fleet/<name>.status`; `app.context` is passed through to the tablet
+(`calendar:`, `files:...`).  A pod without `app.*` is infrastructure only
+and gets no home tile.
 
 
 ## Use
@@ -244,10 +303,12 @@ python3 -m venv .venv
 .venv/bin/pip install -e /path/to/py-9p
 .venv/bin/pip install -e .
 
-.venv/bin/fleetd --manifest pods/          # or a single .pod
+.venv/bin/fleetd --manifest pods/ --namespace-port 5655
 .venv/bin/fleetctl status
 .venv/bin/fleetctl scale calendar 5
 .venv/bin/fleetctl scale calendar 1
+.venv/bin/fleetctl apply weather.pod
+.venv/bin/fleetctl delete weather
 .venv/bin/fleetctl stop
 ```
 
@@ -294,10 +355,13 @@ mount -A tcp!127.0.0.1!5657 /n/cal       # Inferno / 9front
 
 ## Limits
 
-- Single host: replicas are local processes (host commands or hosted `emu-g`).
-- No persistent volumes or per-replica storage.
-- No authentication on the router; put it on loopback or a trusted network,
-  or front it with the same dp9ik boundary planned for `radicale-9p`.
+- Single host: replicas are local processes (host commands, hosted `emu-g`,
+  or native 9vm guests).
+- Persistent state is an opt-in guest root image (`persistent=true`) and is
+  safe only with `replicas=1`; there are no separate volumes yet.
+- No authentication on the router or the fleet namespace; put them on
+  loopback or a trusted network, or front them with the same dp9ik boundary
+  planned for `radicale-9p`.
 - The router assumes every backend accepts the same `msize` (8192 by
   default) and exposes the same tree.  Mixed service versions are not
   coordinated.

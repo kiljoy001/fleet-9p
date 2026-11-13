@@ -14,6 +14,11 @@ apps/calendar/
     calendar.status
 ```
 
+An app namespaces its own tree, so several apps share the fleet root
+without a per-service prefix.  Calendar contributes `calendar/` and
+`calendar.status`; files contributes `files/` and `files.status`; notes
+contributes `notes/`.
+
 The pod copies `data` into the per-VM 9vm host root and runs:
 
 ```text
@@ -27,11 +32,52 @@ connects to the guest and publishes the service endpoint.
 
 ```sh
 # in an unprivileged user+net namespace for bridge/tap setup
-unshare -Urn .venv/bin/fleetd --manifest apps/
+unshare -Urn .venv/bin/fleetd --manifest apps/ --namespace-port 5655
 ```
 
 `apps/` contains one `.pod` per app.  The data directories are ordinary
 files; `calendar/` is the same contract the tablet already consumes.
+
+`--namespace-port` publishes the merged fleet namespace.  The tablet
+mounts it once and reads:
+
+```text
+fleet/apps             tile registry
+fleet/calendar.status
+fleet/calendar/index
+fleet/files/hello.txt
+fleet/notes/status
+```
+
+`fleet/apps` is rebuilt from the live pods: the calendar files entry
+above becomes a Calendar tile, the notes entry becomes a Notes tile, and
+so on.  A pod with no `app.*` keys is infrastructure and does not get a
+tile.
+
+## Agent-created apps
+
+The namespace is writable.  An agent creates a tile by writing a pod to
+`/pods/<name>` and removes it by removing that file.  The same operation
+from a shell:
+
+```sh
+.venv/bin/fleetctl apply myapp.pod
+.venv/bin/fleetctl apps
+.venv/bin/fleetctl delete myapp
+```
+
+A created pod may omit `base_port`; the agent allocates one.  No pod-file
+edit or daemon restart is needed.  `/ctl` also accepts:
+
+```text
+scale <name> <replicas>
+restart <name>
+delete <name>
+reload
+```
+
+The pod is committed when the 9P fid is clunked, so a failed parse is
+reported as the clunk's error and the desired state is unchanged.
 
 ## Calendar data
 
@@ -64,10 +110,11 @@ apps/notes/notesfs.dis   (built)
 apps/notes.pod
 ```
 
-`notesfs` creates `/notes` in the guest root, writes `/notes/status` and
-`/notes/README`, and calls `sys->export(fd, "/notes", EXPASYNC)`.  The
-client creates one file per note; the filename is the title and the file
-body is plain text.  It is a normal writable 9P tree.
+`notesfs` creates `/srv/notes` in the guest root, writes
+`/srv/notes/status` and `/srv/notes/README`, and calls
+`sys->export(fd, "/srv", EXPASYNC)`.  The client creates one file per
+note under `/notes`; the filename is the title and the file body is plain
+text.  It is a normal writable 9P tree.
 
 The pod sets `persistent=true` and `replicas=1`.  The agent keeps a
 persistent root image at `state/notes.img` and reuses it across VM and
@@ -78,14 +125,15 @@ Build and run:
 
 ```sh
 make -C apps/notes
-unshare -Urn .venv/bin/fleetd --manifest apps/
-9p -a 'tcp!127.0.0.1!5666' read /status
+unshare -Urn .venv/bin/fleetd --manifest apps/ --namespace-port 5655
+9p -a 'tcp!127.0.0.1!5655' read /notes/status
 ```
 
-Creating and writing a note is ordinary 9P:
+Creating and writing a note is ordinary 9P (through the notes service or
+the fleet namespace):
 
 ```text
-Tcreate <root> "note1" 0666 OWRITE
+Tcreate /notes "note1" 0666 OWRITE
 Twrite "first note
 "
 Tread  "first note

@@ -19,10 +19,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
-from py9p import Client, OREAD
+from py9p import Client, OREAD, OTRUNC, OWRITE
 from py9p import RemoteError
+from py9p.native import decode_dir
 
 from . import podfile
+from .namespace import FleetNamespace
 from .router import Backend, Router, RouterConfig
 
 log = logging.getLogger("fleet9p.agent")
@@ -71,6 +73,7 @@ class ServiceConfig:
     network: NetworkConfig = field(default_factory=NetworkConfig)
     network_auto: bool = True
     persistent: bool = False
+    app: dict[str, Any] = field(default_factory=dict)
     listen_host: str = "127.0.0.1"
     listen_port: int = 0
     backend_host: str = "127.0.0.1"
@@ -105,10 +108,15 @@ class Service:
     network_ready: bool = False
 
 
-def _parse_manifest(path: Path
+def _parse_manifest(path: Path, overlay: Optional[Path] = None
                     ) -> tuple[dict[str, Any], dict[str, ServiceConfig],
                                dict[str, Path]]:
-    raw, sources = podfile.load_pods(path)
+    raw, sources = podfile.load_pods(path, allow_empty=path.is_dir())
+    if overlay is not None and overlay != path and overlay.is_dir():
+        extra, extra_sources = podfile.load_pods(overlay, allow_empty=True)
+        for name, cfg in extra.get("services", {}).items():
+            raw.setdefault("services", {})[name] = cfg
+            sources[name] = extra_sources[name]
     services: dict[str, ServiceConfig] = {}
     for name, item in raw.get("services", {}).items():
         health = item.get("health", {})
@@ -137,6 +145,7 @@ def _parse_manifest(path: Path
             network_auto=bool(item["network_auto"])
             if "network_auto" in item else "network" not in item,
             persistent=bool(item.get("persistent", False)),
+            app=dict(item.get("app", {})),
             network=NetworkConfig(
                 bridge=item.get("network", {}).get("bridge", "fleetbr0"),
                 host_ip=item.get("network", {}).get("host_ip", "10.0.0.1/24"),
@@ -163,6 +172,19 @@ def _parse_manifest(path: Path
     return raw, services, sources
 
 
+def _split_dirs(data: bytes) -> list:
+    """Split a 9P directory read into whole stat entries."""
+    entries = []
+    pos = 0
+    while pos + 2 <= len(data):
+        size = int.from_bytes(data[pos:pos + 2], "little") + 2
+        if size <= 2 or pos + size > len(data):
+            break
+        entries.append(decode_dir(data[pos:pos + size]))
+        pos += size
+    return entries
+
+
 def _probe(backend_host: str, port: int, health: HealthConfig) -> bool:
     try:
         with Client.connect_tcp(backend_host, port,
@@ -184,12 +206,16 @@ def _probe(backend_host: str, port: int, health: HealthConfig) -> bool:
 
 class Agent:
     def __init__(self, manifest: Path, socket_path: Path, state_dir: Path,
-                 interval: float = 2.0, restart_delay: float = 1.0) -> None:
+                 interval: float = 2.0, restart_delay: float = 1.0,
+                 namespace_host: str = "127.0.0.1",
+                 namespace_port: int = 0) -> None:
         self.manifest_path = manifest
         self.socket_path = socket_path
         self.state_dir = state_dir
         self.interval = interval
         self.restart_delay = restart_delay
+        self.namespace_host = namespace_host
+        self.namespace_port = namespace_port
         self.raw: dict[str, Any] = {}
         self.sources: dict[str, Path] = {}
         self.services: dict[str, Service] = {}
@@ -197,7 +223,9 @@ class Agent:
         self._stop = asyncio.Event()
         self._health_task: Optional[asyncio.Task] = None
         self._control: Optional[asyncio.AbstractServer] = None
+        self._namespace: Optional[FleetNamespace] = None
         self._lock = asyncio.Lock()
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
 
     def _reap_stale(self) -> None:
         """Kill 9vm children left behind by an interrupted daemon."""
@@ -222,9 +250,11 @@ class Agent:
                 pass
 
     async def start(self) -> None:
+        self.loop = asyncio.get_running_loop()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self._reap_stale()
-        self.raw, configs, self.sources = _parse_manifest(self.manifest_path)
+        self.raw, configs, self.sources = _parse_manifest(
+            self.manifest_path, self._overlay())
         for name, config in configs.items():
             service = Service(config=config)
             service.router = Router(
@@ -246,6 +276,7 @@ class Agent:
 
         self._health_task = asyncio.create_task(self._health_loop())
         await self._start_control()
+        self._start_namespace()
 
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -258,6 +289,13 @@ class Agent:
         await self.shutdown()
 
     async def shutdown(self) -> None:
+        if self._namespace is not None:
+            self._namespace.stop()
+            self._namespace = None
+        try:
+            (self.state_dir / "fleet.addr").unlink()
+        except FileNotFoundError:
+            pass
         if self._control is not None:
             self._control.close()
             await self._control.wait_closed()
@@ -326,6 +364,9 @@ class Agent:
         ]
 
     def _assign_slots(self) -> None:
+        for name in list(self._slots):
+            if name not in self.services:
+                del self._slots[name]
         for name in self.services:
             if name not in self._slots:
                 used = set(self._slots.values())
@@ -602,6 +643,33 @@ class Agent:
                 for index in sorted(list(service.replicas)):
                     self._restart_replica(service, index)
             return {"ok": True, "service": self._service_status(service)}
+        if command == "apply":
+            name = request.get("name") or ""
+            text = request.get("text") or ""
+            if not name:
+                try:
+                    parsed = podfile.parse_text(text)
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc)}
+                if len(parsed.get("services", {})) != 1:
+                    return {"ok": False,
+                            "error": "apply needs exactly one pod"}
+                name = next(iter(parsed["services"]))
+            try:
+                service = await self.apply_pod(name, text)
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "service": self._service_status(service)}
+        if command == "delete":
+            name = request["service"]
+            try:
+                await self.delete_pod(name)
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "deleted": name}
+        if command == "apps":
+            return {"ok": True, "apps": self.apps_document(),
+                    "namespace": self.namespace_endpoint()}
         if command == "stop":
             self._stop.set()
             return {"ok": True}
@@ -612,7 +680,7 @@ class Agent:
                 for name, service in self.services.items()}
 
     def _service_status(self, service: Service) -> dict[str, Any]:
-        return {
+        out = {
             "desired": service.config.replicas,
             "listen": f"{service.config.listen_host}:"
                       f"{service.router.port if service.router else 0}",
@@ -630,6 +698,325 @@ class Agent:
                 for index, replica in sorted(service.replicas.items())
             ],
         }
+        if service.config.app:
+            out["app"] = dict(service.config.app)
+        return out
+
+    def _overlay(self) -> Path:
+        """Where agent-created pods live.
+
+        A directory manifest is itself the overlay, so a created pod is
+        an ordinary ``<name>.pod`` next to the declared ones.  A single
+        JSON or pod file uses ``state/pods`` so the base file stays
+        declarative.
+        """
+        if self.manifest_path.is_dir():
+            return self.manifest_path
+        return self.state_dir / "pods"
+
+    def namespace_endpoint(self) -> str:
+        if self._namespace is None:
+            return ""
+        return f"{self.namespace_host}:{self._namespace.port}"
+
+    def _start_namespace(self) -> None:
+        if self.namespace_port <= 0:
+            return
+        self._namespace = FleetNamespace(
+            self, host=self.namespace_host, port=self.namespace_port)
+        self._namespace.start()
+        (self.state_dir / "fleet.addr").write_text(
+            f"tcp!{self.namespace_host}!{self._namespace.port}\n")
+        log.info("namespace: tcp!%s!%d", self.namespace_host,
+                 self._namespace.port)
+
+    def _submit(self, coro, timeout: float = 60.0):
+        if self.loop is None:
+            raise RuntimeError("agent is not running")
+        future = asyncio.run_coroutine_threadsafe(coro, self.loop)
+        return future.result(timeout)
+
+    # ---- namespace API (called from the 9P server thread) ----
+
+    def service_names(self) -> list[str]:
+        return sorted(self.services)
+
+    def service_ready(self, name: str) -> bool:
+        service = self.services.get(name)
+        return (service is not None and
+                any(replica.healthy for replica in service.replicas.values()))
+
+    def pod_names(self) -> list[str]:
+        return sorted(self.services)
+
+    def pod_text(self, name: str) -> bytes:
+        source = self.sources.get(name)
+        if source is None or not source.is_file():
+            service = self.services.get(name)
+            if service is None:
+                raise ValueError(f"unknown pod {name}")
+            return self._pod_from_config(service.config).encode()
+        return source.read_text().encode()
+
+    def app_names(self) -> list[str]:
+        return [name for name, service in sorted(self.services.items())
+                if self._tile(service)]
+
+    def apps_document(self) -> str:
+        lines = ["schema=app", ""]
+        for name, service in sorted(self.services.items()):
+            tile = self._tile(service)
+            if tile is None:
+                continue
+            lines.append(f"name={name}")
+            lines.append(f"title={tile['title']}")
+            lines.append(f"dis={tile['dis']}")
+            lines.append(f"mode={tile['mode']}")
+            if tile["snap"]:
+                lines.append(f"snap={tile['snap']}")
+            if tile["context"]:
+                lines.append(f"context={tile['context']}")
+            lines.append("")
+        return "\n".join(lines) + "\n"
+
+    def _tile(self, service: Service) -> Optional[dict[str, str]]:
+        app = service.config.app or {}
+        if not (app.get("title") or app.get("dis")):
+            return None
+        name = service.config.name
+        return {
+            "title": app.get("title") or name.capitalize(),
+            "dis": app.get("dis") or name,
+            "mode": app.get("mode") or "service",
+            "snap": app.get("snap") or f"fleet/{name}.status",
+            "context": app.get("context") or "",
+        }
+
+    def status_text(self) -> str:
+        apps = self.app_names()
+        replicas = sum(len(s.replicas) for s in self.services.values())
+        healthy = sum(1 for s in self.services.values()
+                      for r in s.replicas.values() if r.healthy)
+        head = (f"fleet up · {len(apps)} apps · "
+                f"{healthy}/{replicas} replicas")
+        out = [head, ""]
+        for name, service in sorted(self.services.items()):
+            tile = self._tile(service)
+            label = tile["title"] if tile else name
+            out.append(f"{name}\t{label}\t"
+                       f"{service.config.replicas} desired\t"
+                       f"{sum(1 for r in service.replicas.values() if r.healthy)}"
+                       f" healthy")
+        return "\n".join(out) + "\n"
+
+    def control_text(self, text: str) -> str:
+        results: list[str] = []
+        for line in text.splitlines():
+            parts = line.split()
+            if not parts or parts[0].startswith("#"):
+                continue
+            command = parts[0]
+            try:
+                if command == "scale" and len(parts) >= 3:
+                    request = {"cmd": "scale", "service": parts[1],
+                               "replicas": int(parts[2])}
+                elif command == "restart" and len(parts) >= 2:
+                    request = {"cmd": "restart", "service": parts[1]}
+                elif command == "delete" and len(parts) >= 2:
+                    request = {"cmd": "delete", "service": parts[1]}
+                elif command == "reload":
+                    request = {"cmd": "reload"}
+                else:
+                    results.append(f"error: {line}: unknown command")
+                    continue
+            except ValueError:
+                results.append(f"error: {line}: bad number")
+                continue
+            response = self._submit(self._dispatch(request))
+            results.append(f"{line}: " +
+                           ("ok" if response.get("ok") else
+                            f"error: {response.get('error')}"))
+        return "\n".join(results) + ("\n" if results else "")
+
+    def _pod_from_config(self, config: ServiceConfig) -> str:
+        lines = [
+            "schema=fleet", "kind=pod", f"name={config.name}",
+            f"replicas={config.replicas}", f"runtime={config.runtime}",
+            f"base_port={config.base_port}",
+            f"listen_host={config.listen_host}",
+            f"listen_port={config.listen_port}",
+            f"policy={config.policy}",
+        ]
+        if config.payload:
+            lines.append(f"payload={config.payload}")
+        if config.guest_cmd:
+            lines.append(f"guest_cmd={config.guest_cmd}")
+        if config.data:
+            lines.append(f"data={config.data}")
+        if config.persistent:
+            lines.append("persistent=true")
+        for key, value in sorted((config.app or {}).items()):
+            if value:
+                lines.append(f"app.{key}={value}")
+        return "\n".join(lines) + "\n"
+
+    def _safe_name(self, name: str) -> str:
+        if not name or any(c not in
+                           "abcdefghijklmnopqrstuvwxyz"
+                           "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+                           for c in name):
+            raise ValueError(f"invalid pod name {name!r}")
+        return name
+
+    def _free_base(self) -> int:
+        used: set[int] = set()
+        for service in self.services.values():
+            for index in range(max(1, service.config.replicas)):
+                used.add(service.config.base_port + index)
+        for base in range(5800, 6800, 10):
+            if all(base + index not in used for index in range(16)):
+                return base
+        raise ValueError("no free base port")
+
+    def _prepare_pod(self, name: str, text: str) -> str:
+        self._safe_name(name)
+        keys = set()
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#") and "=" in stripped:
+                keys.add(stripped.split("=", 1)[0].strip())
+        if "name" not in keys:
+            text = f"name={name}\n" + text
+        if "base_port" not in keys and "port.base" not in keys:
+            text = text.rstrip() + f"\nbase_port={self._free_base()}\n"
+        parsed = podfile.parse_text(text)
+        names = set(parsed.get("services", {}))
+        if names != {name}:
+            raise ValueError(
+                f"pod declares {sorted(names)}, expected {name!r}")
+        return text if text.endswith("\n") else text + "\n"
+
+    async def apply_pod(self, name: str, text: str) -> Service:
+        prepared = self._prepare_pod(name, text)
+        overlay = self._overlay()
+        overlay.mkdir(parents=True, exist_ok=True)
+        target = overlay / f"{name}.pod"
+        podfile.write_atomic(target, prepared)
+        async with self._lock:
+            await self._reload()
+        service = self.services.get(name)
+        if service is None:
+            raise ValueError(f"{name} did not load")
+        log.info("%s: applied from %s", name, target)
+        return service
+
+    async def delete_pod(self, name: str) -> None:
+        service = self.services.get(name)
+        if service is None:
+            raise ValueError(f"unknown pod {name}")
+        source = self.sources.get(name)
+        overlay = self._overlay()
+        if (source is None or
+                source.resolve().parent != overlay.resolve()):
+            where = source if source is not None else "the base manifest"
+            raise ValueError(
+                f"{name} is declared in {where}, not created by an agent")
+        source.unlink(missing_ok=True)
+        async with self._lock:
+            await self._reload()
+        log.info("%s: deleted (%s)", name, source)
+
+    # ---- read/write proxies for the merged namespace ----
+
+    def _endpoint(self, name: str) -> tuple[str, int]:
+        service = self.services.get(name)
+        if service is None or service.router is None:
+            raise ValueError(f"unknown service {name}")
+        return service.config.backend_host, service.router.port
+
+    def _connect(self, name: str) -> Client:
+        host, port = self._endpoint(name)
+        client = Client.connect_tcp(host, port, timeout=5)
+        client.negotiate()
+        client.attach(fid=0)
+        return client
+
+    def proxy_list(self, name: str, path: str) -> list:
+        client = self._connect(name)
+        try:
+            target = 0
+            if path:
+                client.walk(0, 1, path)
+                target = 1
+            client.open(target, int(OREAD))
+            data = b""
+            offset = 0
+            while True:
+                chunk = client.read(target, None, offset)
+                if not chunk:
+                    break
+                data += chunk
+                offset += len(chunk)
+            client.clunk(target)
+        finally:
+            client.close()
+        return _split_dirs(data)
+
+    def proxy_read(self, name: str, path: str) -> bytes:
+        client = self._connect(name)
+        try:
+            target = 0
+            if path:
+                client.walk(0, 1, path)
+                target = 1
+            client.open(target, int(OREAD))
+            data = b""
+            offset = 0
+            while True:
+                chunk = client.read(target, None, offset)
+                if not chunk:
+                    break
+                data += chunk
+                offset += len(chunk)
+            client.clunk(target)
+            return data
+        finally:
+            client.close()
+
+    def proxy_write(self, name: str, path: str, data: bytes) -> None:
+        client = self._connect(name)
+        try:
+            client.walk(0, 1, path)
+            client.open(1, int(OWRITE) | int(OTRUNC))
+            limit = max(1, client.msize - 24)
+            offset = 0
+            while offset < len(data):
+                offset += client.write(
+                    1, data[offset:offset + limit], offset)
+            client.clunk(1)
+        finally:
+            client.close()
+
+    def proxy_create(self, name: str, directory: str, leaf: str,
+                     perm: int, mode: int) -> None:
+        client = self._connect(name)
+        try:
+            target = 0
+            if directory:
+                client.walk(0, 1, directory)
+                target = 1
+            client.create(target, leaf, perm, mode | int(OWRITE))
+            client.clunk(target)
+        finally:
+            client.close()
+
+    def proxy_remove(self, name: str, path: str) -> None:
+        client = self._connect(name)
+        try:
+            client.walk(0, 1, path)
+            client.remove(1)
+        finally:
+            client.close()
 
     def _save_manifest(self) -> None:
         if self.manifest_path.suffix != ".json":
@@ -653,7 +1040,8 @@ class Agent:
         os.replace(tmp, self.manifest_path)
 
     async def _reload(self) -> None:
-        raw, configs, sources = _parse_manifest(self.manifest_path)
+        raw, configs, sources = _parse_manifest(
+            self.manifest_path, self._overlay())
         for name in list(self.services):
             if name in configs:
                 continue
@@ -664,6 +1052,7 @@ class Agent:
                 await service.router.stop()
             log.info("%s: removed", name)
 
+        changed: list[Service] = []
         for name, cfg in configs.items():
             service = self.services.get(name)
             if service is None:
@@ -699,18 +1088,26 @@ class Agent:
                     await service.router.start()
                 service.config = cfg
                 service.network_ready = False
-            await self.reconcile(service)
+            changed.append(service)
+        # Assign network slots before starting anything: a pod created at
+        # runtime must not inherit slot 0 (and its tap/address) from the
+        # first service just because it was not in self._slots yet.
         self._assign_slots()
+        for service in changed:
+            await self.reconcile(service)
         self.raw = raw
         self.sources = sources
 
 
 def run(manifest: Path, socket_path: Path, state_dir: Path,
-        interval: float = 2.0) -> None:
+        interval: float = 2.0, namespace_host: str = "127.0.0.1",
+        namespace_port: int = 0) -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    agent = Agent(manifest, socket_path, state_dir, interval=interval)
+    agent = Agent(manifest, socket_path, state_dir, interval=interval,
+                  namespace_host=namespace_host,
+                  namespace_port=namespace_port)
     try:
         asyncio.run(agent.start())
     except KeyboardInterrupt:
