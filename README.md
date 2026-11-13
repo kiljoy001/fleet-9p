@@ -290,10 +290,10 @@ app.snap=fleet/weather.status
 app.context=calendar:
 ```
 
-`app.title`/`app.dis` are required to opt in.  `app.snap` defaults to
-`fleet/<name>.status`; `app.context` is passed through to the tablet
-(`calendar:`, `files:...`).  A pod without `app.*` is infrastructure only
-and gets no home tile.
+At least one of `app.title` or `app.dis` opts the pod in.  `app.snap`
+defaults to `fleet/<name>.status`; `app.context` is passed through to the
+tablet (`calendar:`, `files:...`).  A pod without `app.*` is
+infrastructure only and gets no home tile.
 
 A tile can also be a plain launcher for a local Dis program: set
 `replicas=0` and `app.mode=once` with `app.dis` pointing at the program.
