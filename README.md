@@ -209,6 +209,33 @@ that produces `implausible Dis file` in the guest.
 `examples/dis-9vm.json` is the manifest; `emu` remains useful for a quick
 single-host test without guests.
 
+Pods without any `network.*` keys get an automatic slot: service 0 uses
+`10.0.0.2`, service 1 uses `10.0.0.34`, and so on, with taps named
+`f<slot>x<index>`.  An explicit `network` block overrides this.  This is
+what lets two apps share the bridge without colliding on addresses or tap
+names.
+
+`data` copies a host directory into `<vm-root>/data`, visible in the guest
+as `/n/host/data`.  `guest_cmd` overrides the payload command; the app
+catalog uses it to run `/dis/export.dis`.
+
+## Applications
+
+`apps/` is an app catalog.  An app is a pod, a data tree, and a Dis server.
+The calendar and files apps use Inferno's `export` Dis application to serve
+their data trees:
+
+```sh
+unshare -Urn .venv/bin/fleetd --manifest apps/
+9p -a 'tcp!127.0.0.1!5664' read /calendar.status
+9p -a 'tcp!127.0.0.1!5665' read /hello.txt
+```
+
+`apps/calendar/data` is rendered from Radicale by
+`./apps/sync-calendar.sh`.  See `apps/README.md` for the layout and how to
+add a custom Dis app.
+
+
 ## Use
 
 ```sh

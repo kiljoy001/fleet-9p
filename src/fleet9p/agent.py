@@ -66,7 +66,10 @@ class ServiceConfig:
     vm_ram: int = 1024
     payload: Optional[str] = None
     guest_dis: str = "/n/host/payload.dis"
+    guest_cmd: Optional[str] = None
+    data: Optional[str] = None
     network: NetworkConfig = field(default_factory=NetworkConfig)
+    network_auto: bool = True
     listen_host: str = "127.0.0.1"
     listen_port: int = 0
     backend_host: str = "127.0.0.1"
@@ -128,6 +131,10 @@ def _parse_manifest(path: Path
             vm_ram=int(item.get("vm_ram", 1024)),
             payload=item.get("payload"),
             guest_dis=item.get("guest_dis", "/n/host/payload.dis"),
+            guest_cmd=item.get("guest_cmd"),
+            data=item.get("data"),
+            network_auto=bool(item["network_auto"])
+            if "network_auto" in item else "network" not in item,
             network=NetworkConfig(
                 bridge=item.get("network", {}).get("bridge", "fleetbr0"),
                 host_ip=item.get("network", {}).get("host_ip", "10.0.0.1/24"),
@@ -184,6 +191,7 @@ class Agent:
         self.raw: dict[str, Any] = {}
         self.sources: dict[str, Path] = {}
         self.services: dict[str, Service] = {}
+        self._slots: dict[str, int] = {}
         self._stop = asyncio.Event()
         self._health_task: Optional[asyncio.Task] = None
         self._control: Optional[asyncio.AbstractServer] = None
@@ -230,6 +238,7 @@ class Agent:
             await service.router.start()
             self.services[name] = service
 
+        self._assign_slots()
         for service in self.services.values():
             await self.reconcile(service)
 
@@ -314,6 +323,15 @@ class Agent:
             for arg in config.command
         ]
 
+    def _assign_slots(self) -> None:
+        for name in self.services:
+            if name not in self._slots:
+                used = set(self._slots.values())
+                slot = 0
+                while slot in used:
+                    slot += 1
+                self._slots[name] = slot
+
     def _ensure_network(self, service: Service) -> None:
         config = service.config.network
         if service.network_ready:
@@ -337,7 +355,14 @@ class Agent:
         config = service.config
         net = config.network
         self._ensure_network(service)
-        tap = f"{net.tap_prefix}{index}"
+        if config.network_auto:
+            slot = self._slots.get(config.name, 0)
+            tap = f"f{slot}x{index}"
+            guest_ip = (f"{net.guest_prefix}"
+                        f"{net.guest_start + slot * 32 + index}")
+        else:
+            tap = f"{net.tap_prefix}{index}"
+            guest_ip = f"{net.guest_prefix}{net.guest_start + index}"
         subprocess.run(["ip", "link", "del", tap],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.run(
@@ -346,14 +371,20 @@ class Agent:
             ["ip", "link", "set", tap, "master", net.bridge], check=True)
         subprocess.run(["ip", "link", "set", tap, "up"], check=True)
 
-        guest_ip = f"{net.guest_prefix}{net.guest_start + index}"
         vm_root = self.state_dir / f"{config.name}-{index}-vm"
         vm_root.mkdir(parents=True, exist_ok=True)
         payload = Path(config.payload) if config.payload else None
         if payload is not None:
             (vm_root / "payload.dis").write_bytes(payload.read_bytes())
-        cmd = (f"listen -A tcp!*!{port} "
-               f"{{{config.guest_dis} {index}}}")
+        if config.data:
+            shutil.copytree(config.data, vm_root / "data",
+                            dirs_exist_ok=True)
+        if config.guest_cmd:
+            cmd = (config.guest_cmd.replace("{port}", str(port))
+                   .replace("{index}", str(index)))
+        else:
+            cmd = (f"listen -A tcp!*!{port} "
+                   f"{{{config.guest_dis} {index}}}")
         (vm_root / "net.conf").write_text(
             f"ip={guest_ip}\nmask=255.255.255.0\ncmd={cmd}\n")
 
@@ -650,6 +681,7 @@ class Agent:
                 service.config = cfg
                 service.network_ready = False
             await self.reconcile(service)
+        self._assign_slots()
         self.raw = raw
         self.sources = sources
 
