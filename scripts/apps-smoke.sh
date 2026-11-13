@@ -14,7 +14,7 @@ cd "$here"
 work=${FLEET_SMOKE_DIR:-/tmp/fleet-apps-smoke}
 port=${FLEET_NS_PORT:-5655}
 rm -rf "$work"
-mkdir -p "$work/apps" "$work/hello/data/hello"
+mkdir -p "$work/apps"
 
 cleanup() {
 	"$here/.venv/bin/fleetctl" --socket "$work/fleetd.sock" stop \
@@ -28,32 +28,6 @@ make -C apps/notes >/dev/null
 cp apps/calendar.pod "$work/apps/calendar.pod"
 sed -i 's/^replicas=2/replicas=1/' "$work/apps/calendar.pod"
 cp apps/notes.pod "$work/apps/notes.pod"
-
-printf 'from the agent\n' > "$work/hello/data/hello/note.txt"
-printf 'ok\n' > "$work/hello/data/hello.status"
-cat > "$work/hello.pod" <<POD
-schema=fleet
-kind=pod
-name=hello
-
-runtime=9vm
-listen_host=0.0.0.0
-listen_port=5667
-
-vm.bin=/home/scott/Repo/9vm/9vm
-vm.kernel=/tmp/9vm-inferno/ipc.elf
-vm.image=/tmp/9vm-inferno/root.img
-vm.ram=512
-
-data=$work/hello/data
-guest_cmd=listen -A tcp!*!{port} {/dis/export.dis -a /n/host/data}
-
-app.title=Hello
-app.snap=fleet/hello.status
-health.path=hello.status
-health.timeout=8
-health.failures=3
-POD
 
 .venv/bin/fleetd --manifest "$work/apps" --socket "$work/fleetd.sock" \
 	--state "$work/state" --interval 3 --namespace-port "$port" \
@@ -82,15 +56,17 @@ waitn() {
 waitn calendar 1
 waitn notes 1
 
-.venv/bin/python - "$port" "$work" <<'PY'
+.venv/bin/python - "$port" "$work" "$work/fleetd.sock" <<'PY'
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-from py9p import Client, OREAD, OWRITE
+from py9p import Client, OREAD
 
 port = int(sys.argv[1])
 work = Path(sys.argv[2])
+sock = sys.argv[3]
 
 
 def read(client, path):
@@ -107,9 +83,13 @@ def read(client, path):
     return data
 
 
-def tryread(client, path):
+def tryread(path):
+    """A fresh connection per probe: the tablet's p9_readfile does this."""
     try:
-        return read(client, path)
+        with Client.connect_tcp("127.0.0.1", port, timeout=10) as c:
+            c.negotiate()
+            c.attach(fid=0)
+            return read(c, path)
     except Exception:
         return b""
 
@@ -129,7 +109,7 @@ with Client.connect_tcp("127.0.0.1", port, timeout=10) as client:
     client.attach(fid=0)
 
     apps = waitfor("registry", lambda: (
-        lambda value: value if b"name=notes" in value else b"")(tryread(client, "apps")))
+        lambda value: value if b"name=notes" in value else b"")(tryread("apps")))
     assert b"name=calendar" in apps and b"name=notes" in apps, apps
     assert b"name=hello" not in apps, apps
 
@@ -137,16 +117,18 @@ with Client.connect_tcp("127.0.0.1", port, timeout=10) as client:
     assert b"Fri 13" in read(client, "calendar/index")
     assert read(client, "notes/status").startswith(b"ok")
 
-    text = (work / "hello.pod").read_text()
-    client.walk(0, 1, "pods")
-    client.create(1, "hello", 0o666, int(OWRITE))
-    client.write(1, text.encode())
-    client.clunk(1)
+    # The LLM-facing operation: content and a title, not pod syntax.
+    subprocess.run([
+        ".venv/bin/fleetctl", "--socket", sock, "tile", "create", "hello",
+        "--title", "Hello", "--content", "from the agent",
+        "--file", "note.txt=from the agent",
+    ], check=True, stdout=subprocess.DEVNULL)
 
-    waitfor("hello tile", lambda: tryread(client, "hello.status"))
+    waitfor("hello tile", lambda: tryread("hello/status"))
     note = waitfor("hello data", lambda: (
-        lambda value: value if value == b"from the agent\n" else b"")(tryread(client, "hello/note.txt")))
-    assert note == b"from the agent\n"
+        lambda value: value if value.startswith(b"from the agent") else b"")(tryread("hello/note.txt")))
+    assert note == b"from the agent"
+    assert read(client, "hello/status").startswith(b"from the agent")
     apps = read(client, "apps")
     assert b"name=hello" in apps and b"title=Hello" in apps, apps
 

@@ -38,6 +38,19 @@ def _free_base(count: int = 4) -> int:
     raise RuntimeError("no free port range")
 
 
+def _ctl(path: Path, request: dict) -> dict:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.connect(str(path))
+        client.sendall((json.dumps(request) + "\n").encode())
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = client.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    return json.loads(data)
+
+
 def _wait(predicate, timeout: float = 15.0) -> None:
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -242,17 +255,8 @@ def test_control_socket_apply_and_delete(tmp_path: Path) -> None:
         pod = tmp_path / "extra.pod"
         pod.write_text(_pod(base + 20, "extra", "Extra"))
 
-        def ctl(request: dict) -> dict:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.connect(str(sock))
-                client.sendall((json.dumps(request) + "\n").encode())
-                data = b""
-                while not data.endswith(b"\n"):
-                    data += client.recv(65536)
-            return json.loads(data)
-
-        response = ctl({"cmd": "apply", "name": "extra",
-                        "text": pod.read_text()})
+        response = _ctl(sock, {"cmd": "apply", "name": "extra",
+                               "text": pod.read_text()})
         assert response["ok"], response
         _wait(lambda: "extra" in agent.services)
 
@@ -261,8 +265,24 @@ def test_control_socket_apply_and_delete(tmp_path: Path) -> None:
             client.attach(fid=0)
             _wait(lambda: b"name=extra" in _read(client, "apps"))
 
-        deleted = ctl({"cmd": "delete", "service": "extra"})
+        deleted = _ctl(sock, {"cmd": "delete", "service": "extra"})
         assert deleted["ok"], deleted
         _wait(lambda: "extra" not in agent.services)
+    finally:
+        _stop(agent, sock, loop, thread)
+
+
+def test_expiring_tile_removes_itself(tmp_path: Path) -> None:
+    agent, sock, port, loop, thread, _base = _start(tmp_path)
+    try:
+        response = _ctl(sock, {
+            "cmd": "tile", "name": "ephemeral", "title": "Ephemeral",
+            "mode": "once", "dis": "/dis/wada/ephemeral.dis",
+            "ttl_seconds": 1,
+        })
+        assert response["ok"], response
+        _wait(lambda: "ephemeral" in agent.services)
+        _wait(lambda: "ephemeral" not in agent.services, timeout=15)
+        assert not (tmp_path / "pods" / "ephemeral.pod").exists()
     finally:
         _stop(agent, sock, loop, thread)

@@ -481,6 +481,10 @@ class FleetNamespace:
     def stop(self) -> None:
         self.server.stop()
 
+    def invalidate(self) -> None:
+        """Drop cached service listings after a pod is added or removed."""
+        self._invalidate()
+
     # ---- tree ----
 
     def _root(self) -> VNode:

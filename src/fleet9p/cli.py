@@ -102,6 +102,23 @@ def ctl(argv: Optional[list[str]] = None) -> int:
     delete = sub.add_parser("delete", help="delete an agent-created pod")
     delete.add_argument("service")
     sub.add_parser("apps", help="print the fleet app registry")
+    tile = sub.add_parser("tile", help="create, list or delete app tiles")
+    tile_sub = tile.add_subparsers(dest="tile_command", required=True)
+    create = tile_sub.add_parser("create", help="create a tile from content")
+    create.add_argument("name")
+    create.add_argument("--title")
+    create.add_argument("--content", default="")
+    create.add_argument("--file", action="append", default=[],
+                        metavar="PATH=TEXT")
+    create.add_argument("--context", default="")
+    create.add_argument("--mode", default="service")
+    create.add_argument("--dis", default="")
+    create.add_argument("--replicas", type=int, default=1)
+    create.add_argument("--ttl", type=int, default=0,
+                        help="seconds before the tile removes itself")
+    tile_sub.add_parser("list", help="list tiles and their health")
+    remove = tile_sub.add_parser("delete", help="delete a tile")
+    remove.add_argument("name")
     sub.add_parser("stop", help="stop the daemon")
 
     args = parser.parse_args(argv)
@@ -124,6 +141,25 @@ def ctl(argv: Optional[list[str]] = None) -> int:
         request = {"cmd": "delete", "service": args.service}
     elif args.command == "apps":
         request = {"cmd": "apps"}
+    elif args.command == "tile":
+        if args.tile_command == "list":
+            request = {"cmd": "tiles"}
+        elif args.tile_command == "delete":
+            request = {"cmd": "delete", "service": args.name}
+        else:
+            files = {}
+            for item in args.file:
+                if "=" not in item:
+                    raise SystemExit("fleetctl: --file needs PATH=TEXT")
+                path, text = item.split("=", 1)
+                files[path] = text
+            request = {
+                "cmd": "tile", "name": args.name, "title": args.title,
+                "content": args.content, "files": files,
+                "context": args.context, "mode": args.mode,
+                "dis": args.dis, "replicas": args.replicas,
+                "ttl_seconds": args.ttl,
+            }
     else:
         request = {"cmd": "stop"}
 

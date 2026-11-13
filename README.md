@@ -300,6 +300,66 @@ A tile can also be a plain launcher for a local Dis program: set
 No backend starts, but the tile is published and tapping it launches the
 program the same way a local registry entry does.
 
+## From an LLM
+
+The LLM should not write pod syntax.  `fleet_create_tile` is the tool:
+
+```text
+fleet_create_tile(
+  name="weather",
+  title="Weather",
+  content="18° clear\nwind 4 km/h",
+  files={"today": "18° clear\n", "forecast": "20° sun\n"})
+```
+
+The daemon writes `state/tiles/weather/data/weather/...`, creates the
+pod, starts the replicas, and publishes the tile.  The same operation is
+available as a shell command:
+
+```sh
+.venv/bin/fleetctl tile create weather --title Weather \
+  --content "18° clear" --file today="18° clear"
+.venv/bin/fleetctl tile list
+.venv/bin/fleetctl tile delete weather
+```
+
+`--ttl SECONDS` makes an ephemeral tile; the daemon removes it and its
+managed data when the deadline passes.
+
+`scripts/fleet_mcp.py` exposes the fleet as MCP tools:
+
+```text
+fleet_status        services, replicas, health
+fleet_list_tiles    published tiles
+fleet_apps          raw tablet registry
+fleet_create_tile   create from a title and content/files
+fleet_delete_tile   stop and remove a tile
+fleet_read_tile     read fleet/<name>/<path>
+fleet_scale         change a backend's replica count
+```
+
+Register it as a local stdio MCP server:
+
+```json
+{
+  "mcp": {
+    "fleet": {
+      "type": "local",
+      "command": ["/usr/bin/python3",
+                  "/home/scott/Repo/fleet-9p/scripts/fleet_mcp.py"],
+      "environment": {
+        "FLEET_SOCKET": "/home/scott/.local/state/fleetd/fleetd.sock"
+      }
+    }
+  }
+}
+```
+
+The tool descriptions tell the model when to use them: a tile is the
+tablet's unit of "put this on my home screen", `content` is the status
+line and `files` are the sub-pages.  No 9P client, pod parser, or daemon
+restart is exposed to the model.
+
 
 ## Use
 

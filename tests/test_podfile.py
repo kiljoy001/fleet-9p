@@ -63,6 +63,8 @@ app.context=calendar:
         "mode": "service",
         "snap": "fleet/calendar.status",
         "context": "calendar:",
+        "expires": None,
+        "managed": None,
     }
 
 

@@ -222,6 +222,7 @@ class Agent:
         self._slots: dict[str, int] = {}
         self._stop = asyncio.Event()
         self._health_task: Optional[asyncio.Task] = None
+        self._expire_task: Optional[asyncio.Task] = None
         self._control: Optional[asyncio.AbstractServer] = None
         self._namespace: Optional[FleetNamespace] = None
         self._lock = asyncio.Lock()
@@ -275,6 +276,7 @@ class Agent:
             await self.reconcile(service)
 
         self._health_task = asyncio.create_task(self._health_loop())
+        self._expire_task = asyncio.create_task(self._expire_loop())
         await self._start_control()
         self._start_namespace()
 
@@ -300,13 +302,15 @@ class Agent:
             self._control.close()
             await self._control.wait_closed()
             self._control = None
-        if self._health_task is not None:
-            self._health_task.cancel()
-            try:
-                await self._health_task
-            except asyncio.CancelledError:
-                pass
-            self._health_task = None
+        for task_name in ("_health_task", "_expire_task"):
+            task = getattr(self, task_name)
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                setattr(self, task_name, None)
         for service in self.services.values():
             for index in sorted(service.replicas):
                 self._stop_replica(service, index)
@@ -585,6 +589,28 @@ class Agent:
                                  "healthy" if healthy else "unhealthy")
             await asyncio.sleep(self.interval)
 
+    async def _expire_loop(self) -> None:
+        """Remove ephemeral tiles whose app.expires has passed."""
+        while True:
+            now = time.time()
+            for service in list(self.services.values()):
+                expires = service.config.app.get("expires")
+                if not expires:
+                    continue
+                try:
+                    deadline = int(expires)
+                except (TypeError, ValueError):
+                    continue
+                if now < deadline:
+                    continue
+                name = service.config.name
+                log.info("%s: tile expired", name)
+                try:
+                    await self.delete_pod(name)
+                except (OSError, ValueError) as exc:
+                    log.warning("%s: expire: %s", name, exc)
+            await asyncio.sleep(max(1.0, self.interval))
+
     async def _start_control(self) -> None:
         try:
             self.socket_path.unlink()
@@ -670,6 +696,24 @@ class Agent:
         if command == "apps":
             return {"ok": True, "apps": self.apps_document(),
                     "namespace": self.namespace_endpoint()}
+        if command == "tiles":
+            return {"ok": True, "tiles": self.tiles()}
+        if command == "tile":
+            try:
+                service = await self.create_tile(
+                    name=request.get("name") or "",
+                    title=request.get("title"),
+                    content=request.get("content") or "",
+                    files=request.get("files") or {},
+                    context=request.get("context") or "",
+                    mode=request.get("mode") or "service",
+                    dis=request.get("dis") or "",
+                    replicas=int(request.get("replicas", 1)),
+                    ttl_seconds=int(request.get("ttl_seconds", 0)))
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "service": self._service_status(service),
+                    "tiles": self.tiles()}
         if command == "stop":
             self._stop.set()
             return {"ok": True}
@@ -921,10 +965,137 @@ class Agent:
             where = source if source is not None else "the base manifest"
             raise ValueError(
                 f"{name} is declared in {where}, not created by an agent")
+        managed = service.config.app.get("managed") == "tile"
+        data = service.config.data
         source.unlink(missing_ok=True)
         async with self._lock:
             await self._reload()
+        if managed and data:
+            expected = (self.state_dir / "tiles" / name / "data").resolve()
+            try:
+                actual = Path(data).resolve()
+            except OSError:
+                actual = None
+            if actual == expected:
+                shutil.rmtree(expected.parent, ignore_errors=True)
         log.info("%s: deleted (%s)", name, source)
+
+    def _safe_relpath(self, path: str) -> Path:
+        rel = Path(path)
+        if rel.is_absolute() or not rel.parts or ".." in rel.parts:
+            raise ValueError(f"invalid tile path {path!r}")
+        return rel
+
+    async def create_tile(self, name: str, title: Optional[str] = None,
+                          content: str = "",
+                          files: Optional[dict[str, str]] = None,
+                          context: str = "", mode: str = "service",
+                          dis: str = "", replicas: int = 1,
+                          ttl_seconds: int = 0) -> Service:
+        """Create a complete app tile from content, not from pod syntax.
+
+        This is the LLM-facing operation: give it a name, a title, and
+        either text/files (a read-only data app) or a Dis path (a
+        launcher).  It writes the tree and the pod, then reconciles.
+        """
+        self._safe_name(name)
+        clean_title = (title or name.replace("-", " ").replace("_", " "))
+        clean_title = clean_title.replace("\n", " ").strip()[:48]
+        clean_title = clean_title[:1].upper() + clean_title[1:]
+        content = content or ""
+        files = {str(k): str(v) for k, v in (files or {}).items()}
+        for rel in files:
+            self._safe_relpath(rel)
+        if len(content) + sum(len(value) for value in files.values()) > (1 << 20):
+            raise ValueError("tile content is larger than 1 MiB")
+
+        try:
+            ttl = max(0, int(ttl_seconds or 0))
+        except (TypeError, ValueError):
+            raise ValueError("ttl_seconds must be an integer")
+        expires = str(int(time.time()) + ttl) if ttl else None
+
+        replicas = max(0, int(replicas))
+        launcher = mode in ("once", "launcher") or replicas == 0
+        if launcher:
+            lines = [
+                "schema=fleet", "kind=pod", f"name={name}", "replicas=0",
+                f"app.title={clean_title}",
+                f"app.dis={dis or name}",
+                "app.mode=once",
+                "app.managed=tile",
+            ]
+            if context:
+                lines.append(f"app.context={context}")
+            if expires:
+                lines.append(f"app.expires={expires}")
+            return await self.apply_pod(name, "\n".join(lines) + "\n")
+
+        root = self.state_dir / "tiles" / name / "data"
+        shutil.rmtree(root.parent, ignore_errors=True)
+        appdir = root / name
+        appdir.mkdir(parents=True, exist_ok=True)
+        status = "ready"
+        for line in content.splitlines():
+            if line.strip():
+                status = line.strip()[:80]
+                break
+        (appdir / "status").write_text(status + "\n")
+        (appdir / "index").write_text(
+            content if content.endswith("\n") or not content else content + "\n")
+        for rel, text in files.items():
+            target = appdir / self._safe_relpath(rel)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+
+        defaults = podfile.DEFAULTS
+        lines = [
+            "schema=fleet",
+            "kind=pod",
+            f"name={name}",
+            f"replicas={replicas}",
+            "runtime=9vm",
+            "listen_host=0.0.0.0",
+            f"vm.bin={defaults['vm_bin']}",
+            f"vm.kernel={defaults['vm_kernel']}",
+            f"vm.image={defaults['vm_image']}",
+            f"vm.ram={defaults['vm_ram']}",
+            f"data={root}",
+            "guest_cmd=listen -A tcp!*!{port} {/dis/export.dis -a /n/host/data}",
+            f"app.title={clean_title}",
+            f"app.snap=fleet/{name}/status",
+            "app.managed=tile",
+        ]
+        if context:
+            lines.append(f"app.context={context}")
+        if expires:
+            lines.append(f"app.expires={expires}")
+        lines += [
+            f"health.path={name}/status",
+            "health.timeout=8",
+            "health.failures=3",
+        ]
+        return await self.apply_pod(name, "\n".join(lines) + "\n")
+
+    def tiles(self) -> list[dict[str, Any]]:
+        out = []
+        for name, service in sorted(self.services.items()):
+            tile = self._tile(service)
+            if tile is None:
+                continue
+            replicas = list(service.replicas.values())
+            out.append({
+                "name": name,
+                "title": tile["title"],
+                "mode": tile["mode"],
+                "context": tile["context"],
+                "snap": tile["snap"],
+                "desired": service.config.replicas,
+                "healthy": sum(1 for replica in replicas if replica.healthy),
+                "expires": service.config.app.get("expires"),
+                "managed": service.config.app.get("managed") or "",
+            })
+        return out
 
     # ---- read/write proxies for the merged namespace ----
 
@@ -1097,6 +1268,8 @@ class Agent:
             await self.reconcile(service)
         self.raw = raw
         self.sources = sources
+        if self._namespace is not None:
+            self._namespace.invalidate()
 
 
 def run(manifest: Path, socket_path: Path, state_dir: Path,
