@@ -219,6 +219,30 @@ names.
 as `/n/host/data`.  `guest_cmd` overrides the payload command; the app
 catalog uses it to run `/dis/export.dis`.
 
+#### ARM64 hosts
+
+The 9vm runtime is host-architecture specific.  `vm.bin` may be omitted:
+the agent then picks `/home/scott/Repo/9vm/9vm` on x86 hosts and
+`/home/scott/Repo/9vm/9vm-arm64` on `aarch64`/`arm64`.
+
+The two runners boot different guests.  The x86 one boots the Inferno
+`ipc.elf` with `-net-tap` and `-disk`; the ARM64 one (`9vm-arm64`) boots
+the Harvey `Image` and exports the pod directory over virtio-9P, so its
+command line has `-r <vm-root>`, `-tag host9p` and `-smp <vm.smp>`
+instead.  `vm.smp` (default 1) is ignored by the x86 runner.
+
+A *known* architecture mismatch is rejected before the VM starts: an
+x86 ELF `vm.kernel` on an aarch64 host fails with
+
+    pod library: runtime=9vm on arm64 needs an arm64 guest image,
+    but /tmp/9vm-inferno/ipc.elf looks like x86; set vm.kernel to an
+    image for this host
+
+The ARM64 runner has no virtio-net yet, so an ARM64 pod has no tap and
+its guest services are not reachable from the router; `health` checks
+that dial the guest address will fail.  It is useful today for pods that
+only need host files (`/mnt/host` in the guest) and a console.
+
 ## Applications
 
 `apps/` is an app catalog.  An app is a pod, a data tree, and a Dis server.

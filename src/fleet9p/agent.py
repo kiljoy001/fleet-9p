@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import platform
 import shutil
 import signal
 import subprocess
@@ -63,7 +64,8 @@ class ServiceConfig:
     dis_args: list[str] = field(default_factory=list)
     listen: str = "tcp!*!{port}"
     shell: str = "/dis/sh.dis"
-    vm_bin: str = "/home/scott/Repo/9vm/9vm"
+    vm_bin: Optional[str] = None
+    vm_smp: int = 1
     vm_kernel: str = "/tmp/9vm-inferno/ipc.elf"
     vm_image: str = "/tmp/9vm-inferno/root.img"
     vm_cmd: str = "bootargs=local!#9/0 nobootprompt=local console=0"
@@ -134,7 +136,8 @@ def _parse_manifest(path: Path, overlay: Optional[Path] = None
             dis_args=[str(x) for x in item.get("dis_args", [])],
             listen=item.get("listen", "tcp!*!{port}"),
             shell=item.get("shell", "/dis/sh.dis"),
-            vm_bin=item.get("vm_bin", "/home/scott/Repo/9vm/9vm"),
+            vm_bin=item.get("vm_bin"),
+            vm_smp=int(item.get("vm_smp", 1)),
             vm_kernel=item.get("vm_kernel", "/tmp/9vm-inferno/ipc.elf"),
             vm_image=item.get("vm_image", "/tmp/9vm-inferno/root.img"),
             vm_cmd=item.get("vm_cmd",
@@ -205,6 +208,76 @@ def _probe(backend_host: str, port: int, health: HealthConfig) -> bool:
     except Exception:
         return False
 
+
+
+# ---- the 9vm runtime is host-architecture specific ---------------------
+
+DEFAULT_VM_BIN = {
+    "x86": "/home/scott/Repo/9vm/9vm",
+    "arm64": "/home/scott/Repo/9vm/9vm-arm64",
+}
+
+
+def normalized_arch(machine: str | None = None) -> str:
+    """Fold platform.machine() into the two runtimes we ship."""
+    m = (machine or platform.machine()).lower()
+    if m in ("aarch64", "arm64"):
+        return "arm64"
+    return "x86"
+
+
+def image_arch(path: str) -> str:
+    """Best-effort guest architecture of a boot image.
+
+    Returns "arm64", "x86" or "unknown" (missing file, unrecognised
+    bytes); callers only reject a *known* mismatch so an unusual image
+    can still be tried.
+    """
+    try:
+        with open(path, "rb") as f:
+            head = f.read(64)
+    except OSError:
+        return "unknown"
+    # ARM64 Linux-style Image: the magic sits at offset 0x38.
+    if len(head) >= 60 and head[56:60] == b"ARM\x64":
+        return "arm64"
+    if head[:4] == b"\x7fELF" and len(head) >= 20:
+        machine = int.from_bytes(head[18:20], "little")
+        return {62: "x86", 3: "x86", 183: "arm64"}.get(machine, "unknown")
+    return "unknown"
+
+
+def vm_launch(config: ServiceConfig, arch: str, vm_root, port: int,
+              tap: str | None = None, image=None) -> list[str]:
+    """Command line for one replica of a runtime=9vm pod.
+
+    The x86 runner boots the Inferno guest and gives it a tap device and
+    a disk image.  The ARM64 runner boots the Harvey Image, exports the
+    pod directory over virtio-9P and has no virtio-net yet, so the tap
+    and the image are not part of its command line.
+    """
+    binary = config.vm_bin or DEFAULT_VM_BIN[arch]
+    guest = image_arch(config.vm_kernel)
+    if guest != "unknown" and guest != arch:
+        raise ValueError(
+            f"pod {config.name}: runtime=9vm on {arch} needs an {arch} "
+            f"guest image, but {config.vm_kernel} looks like {guest}; "
+            f"set vm.kernel to an image for this host")
+    if arch == "arm64":
+        return [
+            binary, "-m", str(config.vm_ram),
+            "-smp", str(config.vm_smp),
+            "-r", str(vm_root),
+            "-tag", "host9p",
+            config.vm_kernel,
+        ]
+    return [
+        binary, "-m", str(config.vm_ram), "-c", config.vm_cmd,
+        "-disk", str(image),
+        "-net-tap", tap,
+        "-r", str(vm_root),
+        config.vm_kernel,
+    ]
 
 class Agent:
     def __init__(self, manifest: Path, socket_path: Path, state_dir: Path,
@@ -407,22 +480,29 @@ class Agent:
     def _start_vm(self, service: Service, index: int, port: int) -> None:
         config = service.config
         net = config.network
-        self._ensure_network(service)
-        if config.network_auto:
-            slot = self._slots.get(config.name, 0)
-            tap = f"f{slot}x{index}"
-            guest_ip = (f"{net.guest_prefix}"
-                        f"{net.guest_start + slot * 32 + index}")
-        else:
-            tap = f"{net.tap_prefix}{index}"
-            guest_ip = f"{net.guest_prefix}{net.guest_start + index}"
-        subprocess.run(["ip", "link", "del", tap],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(
-            ["ip", "tuntap", "add", "dev", tap, "mode", "tap"], check=True)
-        subprocess.run(
-            ["ip", "link", "set", tap, "master", net.bridge], check=True)
-        subprocess.run(["ip", "link", "set", tap, "up"], check=True)
+        arch = normalized_arch()
+        arm = arch == "arm64"
+        tap = None
+        guest_ip = None
+        image = None
+
+        if not arm:
+            self._ensure_network(service)
+            if config.network_auto:
+                slot = self._slots.get(config.name, 0)
+                tap = f"f{slot}x{index}"
+                guest_ip = (f"{net.guest_prefix}"
+                            f"{net.guest_start + slot * 32 + index}")
+            else:
+                tap = f"{net.tap_prefix}{index}"
+                guest_ip = f"{net.guest_prefix}{net.guest_start + index}"
+            subprocess.run(["ip", "link", "del", tap],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(
+                ["ip", "tuntap", "add", "dev", tap, "mode", "tap"], check=True)
+            subprocess.run(
+                ["ip", "link", "set", tap, "master", net.bridge], check=True)
+            subprocess.run(["ip", "link", "set", tap, "up"], check=True)
 
         vm_root = self.state_dir / f"{config.name}-{index}-vm"
         vm_root.mkdir(parents=True, exist_ok=True)
@@ -432,32 +512,29 @@ class Agent:
         if config.data:
             shutil.copytree(config.data, vm_root / "data",
                             dirs_exist_ok=True)
-        if config.guest_cmd:
-            cmd = (config.guest_cmd.replace("{port}", str(port))
-                   .replace("{index}", str(index)))
-        else:
-            cmd = (f"listen -A tcp!*!{port} "
-                   f"{{{config.guest_dis} {index}}}")
-        (vm_root / "net.conf").write_text(
-            f"ip={guest_ip}\nmask=255.255.255.0\ncmd={cmd}\n")
 
-        if config.persistent:
-            if config.replicas > 1:
-                log.warning("%s: persistent image with replicas > 1 is unsafe",
-                            config.name)
-            image = self.state_dir / f"{config.name}.img"
-            if not image.exists():
+        if not arm:
+            if config.guest_cmd:
+                cmd = (config.guest_cmd.replace("{port}", str(port))
+                       .replace("{index}", str(index)))
+            else:
+                cmd = (f"listen -A tcp!*!{port} "
+                       f"{{{config.guest_dis} {index}}}")
+            (vm_root / "net.conf").write_text(
+                f"ip={guest_ip}\nmask=255.255.255.0\ncmd={cmd}\n")
+
+            if config.persistent:
+                if config.replicas > 1:
+                    log.warning("%s: persistent image with replicas > 1 is unsafe",
+                                config.name)
+                image = self.state_dir / f"{config.name}.img"
+                if not image.exists():
+                    shutil.copyfile(config.vm_image, image)
+            else:
+                image = vm_root / "root.img"
                 shutil.copyfile(config.vm_image, image)
-        else:
-            image = vm_root / "root.img"
-            shutil.copyfile(config.vm_image, image)
-        command = [
-            config.vm_bin, "-m", str(config.vm_ram), "-c", config.vm_cmd,
-            "-disk", str(image),
-            "-net-tap", tap,
-            "-r", str(vm_root),
-            config.vm_kernel,
-        ]
+
+        command = vm_launch(config, arch, vm_root, port, tap, image)
         log_path = self.state_dir / f"{config.name}-{index}.log"
         log_file = open(log_path, "ab", buffering=0)
         process = subprocess.Popen(
@@ -466,12 +543,13 @@ class Agent:
         old = service.replicas.get(index)
         restarts = old.restarts + 1 if old is not None else 0
         service.replicas[index] = Replica(
-            index=index, port=port, host=guest_ip, tap=tap,
+            index=index, port=port, host=guest_ip or "127.0.0.1", tap=tap,
             vm_root=vm_root, process=process, healthy=False,
             restarts=restarts, started=time.monotonic(),
             log_path=log_path, log_file=log_file)
-        log.info("%s[%d]: 9vm pid %d tap %s guest %s:%d",
-                 config.name, index, process.pid, tap, guest_ip, port)
+        log.info("%s[%d]: 9vm/%s pid %d%s guest %s:%d",
+                 config.name, index, arch, process.pid,
+                 f" tap {tap}" if tap else "", guest_ip or "-", port)
 
     def _restart_replica(self, service: Service, index: int) -> None:
         old = service.replicas.get(index)
@@ -1253,7 +1331,7 @@ class Agent:
             f"replicas={replicas}",
             "runtime=9vm",
             "listen_host=0.0.0.0",
-            f"vm.bin={defaults['vm_bin']}",
+            f"vm.bin={DEFAULT_VM_BIN[normalized_arch()]}",
             f"vm.kernel={defaults['vm_kernel']}",
             f"vm.image={defaults['vm_image']}",
             f"vm.ram={defaults['vm_ram']}",
