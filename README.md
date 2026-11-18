@@ -238,10 +238,19 @@ x86 ELF `vm.kernel` on an aarch64 host fails with
     but /tmp/9vm-inferno/ipc.elf looks like x86; set vm.kernel to an
     image for this host
 
-The ARM64 runner has no virtio-net yet, so an ARM64 pod has no tap and
-its guest services are not reachable from the router; `health` checks
-that dial the guest address will fail.  It is useful today for pods that
-only need host files (`/mnt/host` in the guest) and a console.
+The ARM64 guest gets a tap too (`-net-tap`), and the agent writes a
+`net.conf` the guest init understands:
+
+    ip=10.0.0.2
+    mask=255.255.255.0
+    port=5750
+    root=/mnt/host/data
+
+init configures `ether0` from it and starts `/boot/netexport`, a small
+read-only 9P2000 server (`sys/src/cmd/netexport` in harvey) rooted at the
+pod's data directory.  The router dials the guest address exactly as it
+does for an x86 pod.  Writes are refused: a pod publishes data, it does
+not accept writes into the host tree through the VM.
 
 ## Applications
 

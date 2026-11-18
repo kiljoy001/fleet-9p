@@ -48,12 +48,14 @@ def test_image_arch(tmp_path: Path) -> None:
 def test_arm64_command(tmp_path: Path) -> None:
     img = tmp_path / "harvey.img"
     arm64_image(img)
-    argv = vm_launch(cfg(vm_kernel=str(img), vm_smp=4), "arm64", tmp_path, 5700)
+    argv = vm_launch(cfg(vm_kernel=str(img), vm_smp=4), "arm64", tmp_path, 5700,
+                     tap="f0x0")
     assert argv[0].endswith("9vm-arm64")
     assert argv[argv.index("-smp") + 1] == "4"
     assert argv[argv.index("-tag") + 1] == "host9p"
+    assert argv[argv.index("-net-tap") + 1] == "f0x0"
     assert "-r" in argv
-    assert "-net-tap" not in argv and "-disk" not in argv
+    assert "-disk" not in argv          # no root image on the ARM64 runner
     assert argv[-1] == str(img)
 
 

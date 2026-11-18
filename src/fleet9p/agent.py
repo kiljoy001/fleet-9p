@@ -269,6 +269,7 @@ def vm_launch(config: ServiceConfig, arch: str, vm_root, port: int,
             "-smp", str(config.vm_smp),
             "-r", str(vm_root),
             "-tag", "host9p",
+            "-net-tap", tap,
             config.vm_kernel,
         ]
     return [
@@ -486,23 +487,22 @@ class Agent:
         guest_ip = None
         image = None
 
-        if not arm:
-            self._ensure_network(service)
-            if config.network_auto:
-                slot = self._slots.get(config.name, 0)
-                tap = f"f{slot}x{index}"
-                guest_ip = (f"{net.guest_prefix}"
-                            f"{net.guest_start + slot * 32 + index}")
-            else:
-                tap = f"{net.tap_prefix}{index}"
-                guest_ip = f"{net.guest_prefix}{net.guest_start + index}"
-            subprocess.run(["ip", "link", "del", tap],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.run(
-                ["ip", "tuntap", "add", "dev", tap, "mode", "tap"], check=True)
-            subprocess.run(
-                ["ip", "link", "set", tap, "master", net.bridge], check=True)
-            subprocess.run(["ip", "link", "set", tap, "up"], check=True)
+        self._ensure_network(service)
+        if config.network_auto:
+            slot = self._slots.get(config.name, 0)
+            tap = f"f{slot}x{index}"
+            guest_ip = (f"{net.guest_prefix}"
+                        f"{net.guest_start + slot * 32 + index}")
+        else:
+            tap = f"{net.tap_prefix}{index}"
+            guest_ip = f"{net.guest_prefix}{net.guest_start + index}"
+        subprocess.run(["ip", "link", "del", tap],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            ["ip", "tuntap", "add", "dev", tap, "mode", "tap"], check=True)
+        subprocess.run(
+            ["ip", "link", "set", tap, "master", net.bridge], check=True)
+        subprocess.run(["ip", "link", "set", tap, "up"], check=True)
 
         vm_root = self.state_dir / f"{config.name}-{index}-vm"
         vm_root.mkdir(parents=True, exist_ok=True)
@@ -513,7 +513,14 @@ class Agent:
             shutil.copytree(config.data, vm_root / "data",
                             dirs_exist_ok=True)
 
-        if not arm:
+        if arm:
+            # The ARM64 guest runs netexport: ip/mask configure the
+            # interface, port and root are the 9P service it starts.
+            root = "/mnt/host/data" if config.data else "/mnt/host"
+            (vm_root / "net.conf").write_text(
+                f"ip={guest_ip}\nmask=255.255.255.0\n"
+                f"port={port}\nroot={root}\n")
+        else:
             if config.guest_cmd:
                 cmd = (config.guest_cmd.replace("{port}", str(port))
                        .replace("{index}", str(index)))
@@ -523,6 +530,7 @@ class Agent:
             (vm_root / "net.conf").write_text(
                 f"ip={guest_ip}\nmask=255.255.255.0\ncmd={cmd}\n")
 
+        if not arm:
             if config.persistent:
                 if config.replicas > 1:
                     log.warning("%s: persistent image with replicas > 1 is unsafe",
