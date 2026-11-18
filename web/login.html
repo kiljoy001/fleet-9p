@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>fleet · sign in</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="login-body">
+<main class="login-wrap">
+  <div class="login-card">
+    <div class="brand">
+      <div class="mark" aria-hidden="true">9</div>
+      <div class="brand-text"><strong>fleet</strong><span>control plane</span></div>
+    </div>
+    <h1>Admin sign in</h1>
+    <p class="muted">This panel is the ops surface. Dis applications remain the user interface.</p>
+    <form method="post" action="/login">
+      <label class="field">
+        <span>Admin token</span>
+        <input type="password" name="token" required autofocus
+               autocomplete="current-password" spellcheck="false">
+      </label>
+      <button class="btn wide" type="submit">Sign in</button>
+    </form>
+    <p class="fine">Token file: <code>~/.config/fleetd/web-token</code>. The cookie is
+      <code>HttpOnly</code> and <code>SameSite=Strict</code>. Bind this service to
+      loopback or a trusted LAN/Ygg address only.</p>
+  </div>
+</main>
+</body>
+</html>

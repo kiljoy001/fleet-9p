@@ -17,7 +17,8 @@ apps/calendar/
 An app namespaces its own tree, so several apps share the fleet root
 without a per-service prefix.  Calendar contributes `calendar/` and
 `calendar.status`; files contributes `files/` and `files.status`; notes
-contributes `notes/`.
+contributes `notes/`; library contributes `library/` and
+`library.status`.
 
 The pod copies `data` into the per-VM 9vm host root and runs:
 
@@ -163,3 +164,18 @@ guest_cmd=listen -A tcp!*!{port} {/n/host/myapp.dis {index}}
 ```
 
 `{port}` and `{index}` are substituted per replica.
+
+## Library
+
+`apps/library` builds a private/public book tree for the `library` pod.
+It is a data app: `export` serves `/n/host/data`, so the fleet namespace
+gets `library/` and `library.status`.
+
+```sh
+python3 apps/library/ingest.py
+python3 apps/library/render-pages.py --id <book-id> --max-pages 8
+python3 apps/library/publish.py --library ~/Repo/library/data/library
+```
+
+Inspect `apps/library/README.md` for the tree, the PDF/EPUB reader
+split, and the private-by-default rule.

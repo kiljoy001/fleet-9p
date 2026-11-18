@@ -724,6 +724,13 @@ class Agent:
                     "namespace": self.namespace_endpoint()}
         if command == "tiles":
             return {"ok": True, "tiles": self.tiles()}
+        if command == "pod":
+            name = str(request.get("name") or "")
+            try:
+                return {"ok": True, "name": name,
+                        "text": self.pod_text(name).decode(errors="replace")}
+            except (OSError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
         if command == "stop":
             self._stop.set()
             return {"ok": True}
@@ -736,6 +743,8 @@ class Agent:
     def _service_status(self, service: Service) -> dict[str, Any]:
         out = {
             "desired": service.config.replicas,
+            "runtime": service.config.runtime,
+            "base_port": service.config.base_port,
             "listen": f"{service.config.listen_host}:"
                       f"{service.router.port if service.router else 0}",
             "policy": service.config.policy,
@@ -1452,12 +1461,16 @@ class Agent:
         # runtime must not inherit slot 0 (and its tap/address) from the
         # first service just because it was not in self._slots yet.
         self._assign_slots()
-        for service in changed:
-            await self.reconcile(service)
+        # Publish the loaded pod sources before reconciling.  A replica
+        # that fails to start must not leave the daemon believing the
+        # pod came from the base manifest; otherwise a failed create
+        # cannot be deleted through the API.
         self.raw = raw
         self.sources = sources
         if self._namespace is not None:
             self._namespace.invalidate()
+        for service in changed:
+            await self.reconcile(service)
 
 
 def run(manifest: Path, socket_path: Path, state_dir: Path,

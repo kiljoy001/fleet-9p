@@ -8,3 +8,4 @@ dist/
 dis/*.dis
 dis/*.sbl
 apps/notes/*.dis
+apps/library/data/

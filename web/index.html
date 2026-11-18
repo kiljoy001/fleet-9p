@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>fleet · admin</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="mark" aria-hidden="true">9</div>
+      <div class="brand-text"><strong>fleet</strong><span>control plane</span></div>
+    </div>
+    <nav id="nav" aria-label="Sections">
+      <button type="button" data-view="overview" class="active">Overview</button>
+      <button type="button" data-view="services">Services</button>
+      <button type="button" data-view="vm">Test VM</button>
+      <button type="button" data-view="content">Content</button>
+      <button type="button" data-view="approvals">Approvals</button>
+      <button type="button" data-view="audit">Audit</button>
+      <button type="button" data-view="agent">Agent</button>
+      <button type="button" data-view="apps">Install</button>
+    </nav>
+    <div class="side-foot">
+      <div id="side-status" class="status-pill">connecting</div>
+      <div class="side-note">HTTP is the browser edge only.<br>Everything else stays 9P.</div>
+      <a class="side-link" href="/logout">Sign out</a>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="titles">
+        <h1 id="view-title">Overview</h1>
+        <p id="view-sub" class="muted">fleetd, replicas, the test VM, and the user content namespace.</p>
+      </div>
+      <div class="top-actions">
+        <span id="refreshed" class="muted small"></span>
+        <button id="refresh" class="btn ghost" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <div id="banner"></div>
+    <section id="view" class="view" aria-live="polite">
+      <div class="loading">Loading fleet state…</div>
+    </section>
+  </main>
+</div>
+
+<dialog id="confirm-dialog" class="dialog">
+  <form id="confirm-form" novalidate>
+    <h2 id="confirm-title">Confirm</h2>
+    <p id="confirm-message" class="muted"></p>
+    <label id="confirm-type-wrap" class="field" hidden>
+      <span>Type <code id="confirm-type-label"></code> to confirm</span>
+      <input id="confirm-type" autocomplete="off" spellcheck="false">
+    </label>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" data-close="confirm">Cancel</button>
+      <button type="submit" id="confirm-ok" class="btn danger">Confirm</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="scale-dialog" class="dialog">
+  <form id="scale-form" novalidate>
+    <h2>Scale service</h2>
+    <p class="muted">Set the desired replica count. The reconciler starts or stops replicas to match.</p>
+    <label class="field">
+      <span>Service</span>
+      <input id="scale-service" readonly>
+    </label>
+    <label class="field">
+      <span>Desired replicas (0–64)</span>
+      <input id="scale-replicas" type="number" min="0" max="64" step="1" required>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" data-close="scale">Cancel</button>
+      <button type="submit" class="btn">Apply scale</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="apply-dialog" class="dialog wide">
+  <form id="apply-form" novalidate>
+    <h2>Apply a pod</h2>
+    <p class="muted">Paste one libtab pod. The fleet applies it and publishes the tile immediately.</p>
+    <label class="field">
+      <span>Pod name (optional; parsed from <code>name=</code> if omitted)</span>
+      <input id="apply-name" autocomplete="off" spellcheck="false" placeholder="weather">
+    </label>
+    <label class="field">
+      <span>Pod text</span>
+      <textarea id="apply-text" rows="14" spellcheck="false" placeholder="schema=fleet&#10;kind=pod&#10;name=weather&#10;runtime=process&#10;..."></textarea>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" data-close="apply">Cancel</button>
+      <button type="submit" class="btn">Apply pod</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="server-dialog" class="dialog">
+  <form id="server-form" novalidate>
+    <h2>Install a server app</h2>
+    <p class="muted">A Dis program that runs inside a 9vm pod and serves 9P to the fleet namespace. It is a server, not a tablet tile.</p>
+    <label class="field">
+      <span>Name</span>
+      <input id="server-name" autocomplete="off" spellcheck="false" placeholder="notes-server">
+    </label>
+    <label class="field">
+      <span>Dis program (upload)</span>
+      <input id="server-file" type="file" accept=".dis">
+    </label>
+    <label class="field">
+      <span>or host path</span>
+      <input id="server-source" autocomplete="off" spellcheck="false"
+             placeholder="/home/scott/Repo/fleet-9p/apps/notes/notesfs.dis">
+    </label>
+    <div class="grid cols-2">
+      <label class="field">
+        <span>Replicas</span>
+        <input id="server-replicas" type="number" min="1" max="16" step="1" value="1">
+      </label>
+      <label class="field">
+        <span>VM RAM (MiB)</span>
+        <input id="server-ram" type="number" min="128" max="4096" step="32" value="512">
+      </label>
+    </div>
+    <label class="field">
+      <span>Health path</span>
+      <input id="server-health" autocomplete="off" spellcheck="false"
+             placeholder="notes/status">
+    </label>
+    <label class="check">
+      <input type="checkbox" id="server-persistent">
+      <span>Persistent VM image (safe only with 1 replica)</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" id="server-force">
+      <span>Replace an existing service with this name</span>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" data-close="server">Cancel</button>
+      <button type="submit" class="btn">Install server app</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="app-dialog" class="dialog">
+  <form id="app-form" novalidate>
+    <h2>Install a client app</h2>
+    <p class="muted">A Dis program that runs on a Wada client and appears as a tablet tile. The <code>.dis</code> is pushed to the selected client; the registry entry is shared.</p>
+    <label class="field">
+      <span>Name</span>
+      <input id="app-name" autocomplete="off" spellcheck="false" placeholder="weather">
+    </label>
+    <label class="field">
+      <span>Dis program (upload)</span>
+      <input id="app-file" type="file" accept=".dis">
+    </label>
+    <label class="field">
+      <span>or host path to the <code>.dis</code></span>
+      <input id="app-source" autocomplete="off" spellcheck="false"
+             placeholder="/home/scott/Repo/hellatablet/dis/wada/weather.dis">
+    </label>
+    <label class="field">
+      <span>Title (optional)</span>
+      <input id="app-title" autocomplete="off" spellcheck="false" placeholder="Weather">
+    </label>
+    <div class="grid cols-2">
+      <label class="field">
+        <span>Mode</span>
+        <select id="app-mode">
+          <option value="once">once — tap launches</option>
+          <option value="service">service — respawn in background</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Snapshot (optional)</span>
+        <input id="app-snap" autocomplete="off" spellcheck="false" placeholder="weather.status">
+      </label>
+    </div>
+    <label class="field">
+      <span>Target Wada client</span>
+      <select id="app-device">
+        <option value="">adb default</option>
+      </select>
+    </label>
+    <label class="check">
+      <input type="checkbox" id="app-push" checked>
+      <span>Push the <code>.dis</code> to the selected client</span>
+    </label>
+    <label class="check">
+      <input type="checkbox" id="app-force">
+      <span>Replace an existing entry with this name</span>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" data-close="app">Cancel</button>
+      <button type="submit" class="btn">Install app</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="log-dialog" class="dialog wide">
+  <div class="dialog-head">
+    <div>
+      <h2 id="log-title">Logs</h2>
+      <p id="log-sub" class="muted small"></p>
+    </div>
+    <button type="button" class="icon-btn" data-close="log" aria-label="Close">×</button>
+  </div>
+  <div id="log-tabs" class="tabs"></div>
+  <pre id="log-body" class="log" tabindex="0">Select a replica log.</pre>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

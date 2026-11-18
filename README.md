@@ -300,6 +300,100 @@ A tile can also be a plain launcher for a local Dis program: set
 No backend starts, but the tile is published and tapping it launches the
 program the same way a local registry entry does.
 
+## Installing apps
+
+There are two different Dis application kinds, and they have different
+install targets:
+
+| Kind | Runs in | Installed by | Surface |
+| --- | --- | --- | --- |
+| **Server app** | the 9vm / Inferno fleet | fleetd pod (`runtime=9vm`) | serves 9P; no tablet tile |
+| **Client app** | a Wada client | `.dis` on the client + registry entry | tablet tile |
+
+**The admin web panel is the install surface for both.**  Open
+**Install** and choose *Install server app* or *Install client app*.
+The panel can upload the `.dis`, write the pod/registry, and push a
+client `.dis` over adb.
+
+### Server apps
+
+A server app is a Dis program that runs in the VM and serves 9P.  The
+panel writes the `.dis` under `apps/<name>/`, generates a pod, and
+applies it through fleetd:
+
+```text
+schema=fleet
+kind=pod
+name=notes-server
+replicas=1
+runtime=9vm
+listen_host=0.0.0.0
+vm.ram=512
+payload=/home/scott/Repo/fleet-9p/apps/notes-server/notes.dis
+guest_dis=/n/host/payload.dis
+health.path=notes-server/status
+```
+
+There is deliberately no `app.*` block: a server app is infrastructure
+and does **not** create a tablet tile.  Pair it with a client app when a
+Wada UI is wanted.
+
+The shell equivalent is a normal pod apply:
+
+```sh
+.venv/bin/fleetctl apply notes-server.pod
+```
+
+### Client apps
+
+A client app is a Dis program that runs on a Wada tablet and appears as
+a tile.  For the simple case:
+
+```sh
+.venv/bin/fleetctl app add weather ./dis/wada/weather.dis --title Weather
+```
+
+It copies the `.dis` to `/data/local/tmp/inferno/dis/wada/` on the
+client (via adb) and adds the registry entry to the fleet's `apps`
+document.  The tile appears within a few seconds; no view rebuild,
+daemon restart, or pod is involved.
+
+Common options:
+
+```text
+--title TITLE        tile label (default: capitalised name)
+--mode once|service  once: tap launches; service: respawn in background
+--snap NAME          status file shown on the tile and in details
+--no-push            only write the registry; the .dis is already there
+--force              replace an existing entry with this name
+--registry PATH      edit another registry (default: FLEET_APPS or
+                     ~/Repo/harvey/util/fleet/apps)
+```
+
+The result is just this block:
+
+```text
+name=weather
+title=Weather
+dis=/dis/wada/weather.dis
+mode=once
+```
+
+List and remove entries with:
+
+```sh
+.venv/bin/fleetctl app list
+.venv/bin/fleetctl app remove weather
+```
+
+The panel writes to the static content registry (`<content>/apps`), so
+every Wada client that mounts `fleet/apps` sees the tile.  The `.dis`
+push targets one client, or all connected clients when several are
+attached; push it to every client that should run the app.
+
+`mode=once` is the right choice for an interactive app.  `mode=service`
+is for a background program that `applaunch` should keep alive.
+
 ## From an LLM
 
 The LLM should not write pod syntax.  `fleet_create_tile` is the tool:
@@ -336,6 +430,8 @@ fleet_create_tile   create from a title and content/files
 fleet_delete_tile   stop and remove a tile
 fleet_read_tile     read fleet/<name>/<path>
 fleet_scale         change a backend's replica count
+fleet_restart       restart every replica of a service
+fleet_logs          tail one replica log
 fleet_autonomy      observe, suggest, or execute
 fleet_pending       approval queue and audit
 fleet_approve       apply a pending change
@@ -405,6 +501,123 @@ line and `files` are the sub-pages.  No 9P client, pod parser, or daemon
 restart is exposed to the model.
 
 
+## Admin web panel
+
+`scripts/fleet_web.py` is the browser edge of the control plane.  It is
+an **admin ops and install surface**, not a user surface: Media Player,
+Calendar, Files, Chat, and Watch stay on the tablet as client apps.
+
+```text
+browser ── HTTP/JSON ──> fleet-web ── Unix socket ──> fleetd
+                              │                         │
+                              ├── /proc: standalone 9vm │
+                              ├── state/*.log: replicas  │
+                              └── static fleet dir: apps, media, calendar
+```
+
+HTTP exists **only** at this browser edge.  The control plane, the MCP
+edge, the tablet, and every service keep speaking the Unix socket or 9P.
+
+### Run
+
+```sh
+cd /home/scott/Repo/fleet-9p
+
+# fleetd first (the panel explains how if it is missing)
+.venv/bin/fleetd --manifest apps/ \
+  --socket ~/.local/state/fleetd/fleetd.sock \
+  --state  ~/.local/state/fleetd \
+  --namespace-host 0.0.0.0 --namespace-port 5658
+
+# then the admin edge
+.venv/bin/python scripts/fleet_web.py --host 127.0.0.1 --port 5661
+```
+
+Bind additional admin addresses by repeating `--host`:
+
+```sh
+.venv/bin/python scripts/fleet_web.py \
+  --host 127.0.0.1 --host 192.168.2.10 --host 'fd00::10' --port 5661
+```
+
+`FLEET_WEB_BIND=127.0.0.1,192.168.2.10` and `FLEET_WEB_PORT` are the
+environment equivalents.  Loopback is the default.  Bind a LAN or Ygg
+address only on a trusted network.
+
+### Authentication
+
+The first run generates `~/.config/fleetd/web-token` (mode `0600`) and
+prints only its path:
+
+```sh
+cat ~/.config/fleetd/web-token
+```
+
+Sign in with that token.  The browser receives an `HttpOnly`,
+`SameSite=Strict` cookie.  Scripts can use a bearer token instead:
+
+```sh
+TOKEN=$(cat ~/.config/fleetd/web-token)
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:5661/api/overview
+```
+
+To rotate, delete the token file and restart the panel.  `--read-only`
+serves every view but refuses all POST actions.
+
+### Views
+
+| View | Contents |
+| --- | --- |
+| Overview | fleetd state, services, replicas, pending approvals, test VM, content 9P listener, media library counts |
+| Services | replicas, ports, PIDs, restarts, pod spec, replica logs; scale, restart, delete, reload |
+| Test VM | standalone `9vm` PID, command line, uptime, RSS, threads, kernel/image, ttys, sockets (read-only) |
+| Content | static fleet status, 9P listener, media/thumbnail counts, calendar, static Dis apps (read-only) |
+| Approvals | autonomy mode, pending change cards, approve/abort |
+| Audit | fleet decisions (`audit.log`) and admin actions (`web-audit.log`) |
+| Agent | socket, namespace, MCP path, the proposal → gate loop |
+| Install | server apps (9vm), client apps (Wada), uploads, client push, and fleetd tiles |
+
+Mutating calls require a JSON body, the `X-Fleet-Request: 1` header, and
+a matching `confirm` value (`service`, pod name, or `reload`).  The UI
+asks for typed confirmation on restart, delete, and reload.  Every admin
+action appends a row to `<state>/web-audit.log`.
+
+The test VM is deliberately **read-only**.  It is a standalone process,
+not a fleetd pod, so the panel shows it from `/proc` and never starts,
+stops, or restarts it.
+
+### API
+
+```text
+GET  /api/health                      unauthenticated liveness
+GET  /api/overview                    everything the UI polls
+GET  /api/services/<name>             status + pod text + logs
+GET  /api/logs                        available replica logs
+GET  /api/logs/<service>/<index>      tail of one replica log
+GET  /api/vm                          standalone 9vm probe
+GET  /api/clients                     adb-visible Wada clients
+GET  /api/content                     static content fleet probe
+GET  /api/config                      paths and start command (no token)
+
+POST /api/autonomy                    {mode}
+POST /api/approve | /api/abort        {id?}
+POST /api/scale                       {service, replicas, confirm}
+POST /api/restart | /api/delete       {service, confirm}
+POST /api/reload                      {confirm:"reload"}
+POST /api/apply                       {name?, text, confirm}
+POST /api/server/add                  {name, data?|source, filename?, replicas?, ram?, health_path?, persistent?, force?, confirm}
+POST /api/apps/add                    {name, data?|source, filename?, title?, mode?, snap?, device?, push?, force?, confirm}
+POST /api/apps/remove                 {name, confirm}
+```
+
+`data` is a base64 `.dis` upload; `source` is a host path.  For a client
+app, `device` is an adb serial or `all`; the registry entry itself is
+shared.
+
+`fleet-web.addr` is written under the state directory with the URLs it
+is listening on.  A systemd user unit is in `systemd/fleet-web.service`.
+
+
 ## Use
 
 ```sh
@@ -419,6 +632,9 @@ python3 -m venv .venv
 .venv/bin/fleetctl apply weather.pod
 .venv/bin/fleetctl delete weather
 .venv/bin/fleetctl stop
+
+# browser edge (admin only; start fleetd first)
+.venv/bin/python scripts/fleet_web.py --host 127.0.0.1 --port 5661
 ```
 
 The router is a normal 9P server endpoint:

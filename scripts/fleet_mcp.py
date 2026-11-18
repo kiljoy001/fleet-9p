@@ -22,41 +22,33 @@ Configure it in an MCP client as a local stdio server:
 """
 from __future__ import annotations
 
-import json
 import os
+import re
 import shutil
-import socket
 import subprocess
+import sys
 from pathlib import Path
 from typing import Optional
 
 from mcp.server.fastmcp import FastMCP
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fleetclient  # noqa: E402
+
 mcp = FastMCP("fleet-9p")
 
-SOCKET = Path(os.environ.get(
-    "FLEET_SOCKET", Path.home() / ".local/state/fleetd/fleetd.sock"))
+SOCKET = fleetclient.DEFAULT_SOCKET
+STATE = fleetclient.DEFAULT_STATE
 NINE = (os.environ.get("NINE_P") or shutil.which("9p")
         or "/usr/local/plan9/bin/9p")
+SERVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
 
 
 def _ctl(request: dict, timeout: float = 60.0) -> dict:
-    if not SOCKET.exists():
-        return {"ok": False,
-                "error": f"fleetd is not running (no socket at {SOCKET})"}
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(timeout)
-        sock.connect(str(SOCKET))
-        sock.sendall((json.dumps(request) + "\n").encode())
-        data = b""
-        while not data.endswith(b"\n"):
-            chunk = sock.recv(65536)
-            if not chunk:
-                break
-            data += chunk
-    if not data:
-        return {"ok": False, "error": "empty response from fleetd"}
-    return json.loads(data)
+    try:
+        return fleetclient.ctl(request, SOCKET, timeout=timeout)
+    except fleetclient.FleetError as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def _namespace() -> Optional[str]:
@@ -225,6 +217,55 @@ def fleet_read_tile(name: str, path: str = "status") -> dict:
         return {"ok": False, "error": result.stderr.strip()}
     return {"ok": True, "name": name, "path": relative,
             "content": result.stdout}
+
+
+@mcp.tool()
+def fleet_restart(name: str) -> dict:
+    """Restart every replica of a service.
+
+    The router closes attached clients; they reconnect and land on a
+    healthy replica. Use this after a configuration or data refresh when
+    a full pod reload is unnecessary.
+    """
+    if SERVICE_RE.match(name) is None:
+        return {"ok": False, "error": f"invalid service name {name!r}"}
+    return _ctl({"cmd": "restart", "service": name})
+
+
+@mcp.tool()
+def fleet_logs(name: str, index: int = 0, tail: int = 200) -> dict:
+    """Read the tail of one replica log written by fleetd.
+
+    Use this to diagnose a tile that is unhealthy but still has a
+    process.  The log path is `<state>/<name>-<index>.log`.
+    """
+    if SERVICE_RE.match(name) is None:
+        return {"ok": False, "error": f"invalid service name {name!r}"}
+    if index < 0 or index > 9999:
+        return {"ok": False, "error": "invalid replica index"}
+    try:
+        lines = max(1, min(int(tail), 2000))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "tail must be an integer"}
+    path = (STATE / f"{name}-{index}.log").resolve()
+    if path.parent != STATE.resolve() or not path.is_file():
+        return {"ok": False,
+                "error": f"no log for {name}[{index}] at {path}"}
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as handle:
+            if size > 512 * 1024:
+                handle.seek(size - 512 * 1024)
+                data = handle.read()
+                if b"\n" in data:
+                    data = data.split(b"\n", 1)[1]
+            else:
+                data = handle.read()
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    rows = data.decode("utf-8", "replace").splitlines()[-lines:]
+    return {"ok": True, "name": name, "index": index, "path": str(path),
+            "text": "\n".join(rows) + ("\n" if rows else "")}
 
 
 @mcp.tool()

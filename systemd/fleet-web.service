@@ -1,0 +1,16 @@
+[Unit]
+Description=fleet-9p admin web panel (browser edge only)
+After=network.target fleetd.service
+Wants=fleetd.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/scott/Repo/fleet-9p
+Environment=FLEET_WEB_BIND=127.0.0.1
+Environment=FLEET_WEB_PORT=5661
+ExecStart=/home/scott/Repo/fleet-9p/.venv/bin/python -u /home/scott/Repo/fleet-9p/scripts/fleet_web.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

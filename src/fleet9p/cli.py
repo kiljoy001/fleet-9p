@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from . import apps as appcatalog
 from .agent import run as run_agent
 
 DEFAULT_MANIFEST = Path.home() / ".config/fleetd/manifest.json"
@@ -85,6 +86,81 @@ def _request(socket_path: Path, request: dict[str, Any]) -> dict[str, Any]:
     return json.loads(data)
 
 
+def _app_add(args) -> int:
+    source = Path(args.source).expanduser()
+    pushed = None
+    if source.is_file():
+        dis = f"{args.dis_root.rstrip('/')}/{source.name}"
+        if not args.no_push:
+            pushed = appcatalog.push_dis(
+                source, args.device, args.remote_dir, args.dis_root)
+            dis = pushed
+    else:
+        # An installed Dis path or a native name such as ``files``.
+        dis = args.source
+
+    registry, text = appcatalog.read_registry(args.registry)
+    try:
+        text = appcatalog.add_app(
+            text, args.name, dis, title=args.title or "",
+            mode=args.mode, snap=args.snap or "",
+            context=args.context or "", force=args.force)
+    except appcatalog.AppError as exc:
+        print(f"fleetctl app add: {exc}", file=sys.stderr)
+        return 1
+    appcatalog.write_registry(registry, text)
+    print(f"app: {args.name} -> {dis}")
+    print(f"registry: {registry}")
+    if pushed:
+        print(f"pushed: {pushed}")
+    elif args.no_push and source.is_file():
+        print("pushed: no (--no-push)")
+    return 0
+
+
+def _app_list(args) -> int:
+    registry, text = appcatalog.read_registry(args.registry)
+    records = appcatalog.parse_apps(text)
+    if args.json:
+        print(json.dumps({"registry": str(registry), "apps": records},
+                         indent=2, sort_keys=True))
+        return 0
+    print(f"registry: {registry}")
+    if not records:
+        return 0
+    print(f"{'NAME':20} {'MODE':8} {'DIS':34} TITLE")
+    for record in records:
+        print(f"{record.get('name', ''):20} "
+              f"{record.get('mode', ''):8} "
+              f"{record.get('dis', ''):34} "
+              f"{record.get('title', '')}")
+    return 0
+
+
+def _app_remove(args) -> int:
+    registry, text = appcatalog.read_registry(args.registry)
+    text, removed = appcatalog.remove_app(text, args.name)
+    if not removed:
+        print(f"fleetctl app remove: no app named {args.name!r}",
+              file=sys.stderr)
+        return 1
+    appcatalog.write_registry(registry, text)
+    print(f"removed: {args.name}")
+    print(f"registry: {registry}")
+    return 0
+
+
+def _app_command(args) -> int:
+    if args.app_command == "add":
+        return _app_add(args)
+    if args.app_command == "list":
+        return _app_list(args)
+    if args.app_command == "remove":
+        return _app_remove(args)
+    print("fleetctl app: unknown command", file=sys.stderr)
+    return 1
+
+
 def ctl(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="fleetctl")
     parser.add_argument("--socket", type=Path, default=DEFAULT_SOCKET)
@@ -119,6 +195,40 @@ def ctl(argv: Optional[list[str]] = None) -> int:
     tile_sub.add_parser("list", help="list tiles and their health")
     remove = tile_sub.add_parser("delete", help="delete a tile")
     remove.add_argument("name")
+
+    app = sub.add_parser("app",
+                         help="install/list/remove Dis app tiles")
+    app_sub = app.add_subparsers(dest="app_command", required=True)
+    app_add = app_sub.add_parser(
+        "add", help="push a .dis and add its registry entry")
+    app_add.add_argument("name")
+    app_add.add_argument(
+        "source",
+        help="local .dis file, or an already-installed Dis path/name")
+    app_add.add_argument("--title")
+    app_add.add_argument("--mode", choices=("once", "service"),
+                         default="once")
+    app_add.add_argument("--snap")
+    app_add.add_argument("--context")
+    app_add.add_argument("--registry", type=Path, default=None,
+                         help="app registry (default: FLEET_APPS or "
+                              "~/Repo/harvey/util/fleet/apps)")
+    app_add.add_argument("--device", help="adb serial")
+    app_add.add_argument("--remote-dir", default="/data/local/tmp/inferno/dis/wada",
+                         help="tablet host path for pushed .dis files")
+    app_add.add_argument("--dis-root", default="/dis/wada",
+                         help="Dis-visible directory for .dis files")
+    app_add.add_argument("--no-push", action="store_true",
+                         help="only write the registry entry")
+    app_add.add_argument("--force", action="store_true",
+                         help="replace an existing entry with this name")
+    app_list = app_sub.add_parser("list", help="list installed app entries")
+    app_list.add_argument("--registry", type=Path, default=None)
+    app_list.add_argument("--json", action="store_true")
+    app_remove = app_sub.add_parser("remove", help="remove an app entry")
+    app_remove.add_argument("name")
+    app_remove.add_argument("--registry", type=Path, default=None)
+
     autonomy = sub.add_parser("autonomy",
                               help="observe, suggest (gate), or execute")
     autonomy.add_argument("mode", nargs="?", default=None)
@@ -130,6 +240,9 @@ def ctl(argv: Optional[list[str]] = None) -> int:
     sub.add_parser("stop", help="stop the daemon")
 
     args = parser.parse_args(argv)
+
+    if args.command == "app":
+        return _app_command(args)
 
     if args.command == "status":
         request = {"cmd": "status"}
