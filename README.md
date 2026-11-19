@@ -601,13 +601,9 @@ serves every view but refuses all POST actions.
 
 | View | Contents |
 | --- | --- |
-| Overview | fleetd state, services, replicas, pending approvals, test VM, content 9P listener, media library counts |
+| Overview | fleetd state, services with scale, pending approvals |
 | Services | replicas, ports, PIDs, restarts, pod spec, replica logs; scale, restart, delete, reload |
-| Test VM | standalone `9vm` PID, command line, uptime, RSS, threads, kernel/image, ttys, sockets (read-only) |
-| Content | static fleet status, 9P listener, media/thumbnail counts, calendar, static Dis apps (read-only) |
 | Approvals | autonomy mode, pending change cards, approve/abort |
-| Audit | fleet decisions (`audit.log`) and admin actions (`web-audit.log`) |
-| Agent | socket, namespace, MCP path, the proposal → gate loop |
 | Install | server apps (9vm), client apps (Wada), uploads, client push, and fleetd tiles |
 
 Mutating calls require a JSON body, the `X-Fleet-Request: 1` header, and
@@ -615,9 +611,10 @@ a matching `confirm` value (`service`, pod name, or `reload`).  The UI
 asks for typed confirmation on restart, delete, and reload.  Every admin
 action appends a row to `<state>/web-audit.log`.
 
-The test VM is deliberately **read-only**.  It is a standalone process,
-not a fleetd pod, so the panel shows it from `/proc` and never starts,
-stops, or restarts it.
+The panel keeps the read-only probes off the control surface.  The test
+VM and the static content namespace are still reported by `/api/vm`,
+`/api/content` and `/api/overview` for scripts and the MCP edge, but the
+panel does not start, stop, or restart either.
 
 ### API
 

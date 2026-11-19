@@ -3,31 +3,15 @@
 const VIEWS = {
   overview: {
     title: "Overview",
-    sub: "fleetd, replicas, the test VM, and the user content namespace.",
+    sub: "fleetd, services and pending approvals.",
   },
   services: {
     title: "Services",
     sub: "Managed pods, replicas, ports, restart counts, and replica logs.",
   },
-  vm: {
-    title: "Test VM",
-    sub: "A standalone 9vm guest, read-only. It is not a fleet pod.",
-  },
-  content: {
-    title: "Content",
-    sub: "The static user content namespace served to the tablet over 9P.",
-  },
   approvals: {
     title: "Approvals",
     sub: "One gate shared by the admin panel, MCP agents, and Watch.",
-  },
-  audit: {
-    title: "Audit",
-    sub: "Fleet decisions and admin actions, newest first.",
-  },
-  agent: {
-    title: "Agent",
-    sub: "The MCP edge and the proposal → gate → approve → audit loop.",
   },
   apps: {
     title: "Install",
@@ -69,18 +53,6 @@ function fmtAgo(epoch) {
   const hours = Math.round(minutes / 60);
   if (hours < 48) return `${hours}h ago`;
   return `${Math.round(hours / 24)}d ago`;
-}
-
-function fmtDuration(seconds) {
-  if (seconds == null) return "—";
-  const total = Math.max(0, Math.round(seconds));
-  const days = Math.floor(total / 86400);
-  const hours = Math.floor((total % 86400) / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  if (days) return `${days}d ${hours}h`;
-  if (hours) return `${hours}h ${minutes}m`;
-  if (minutes) return `${minutes}m`;
-  return `${total}s`;
 }
 
 function fmtBytes(bytes) {
@@ -195,11 +167,7 @@ function render() {
   const renderers = {
     overview: renderOverview,
     services: renderServices,
-    vm: renderVM,
-    content: renderContent,
     approvals: renderApprovals,
-    audit: renderAudit,
-    agent: renderAgent,
     apps: renderApps,
   };
   $("#view").innerHTML = (renderers[state.view] || renderOverview)(data);
@@ -214,7 +182,7 @@ function renderBanner() {
     parts.push(`
       <div class="alert bad">
         <h2>fleetd is not running</h2>
-        <p>${esc(data.fleetd.error || "No control socket.")} Start the control plane, then refresh. The static content namespace and the test VM still show below.</p>
+        <p>${esc(data.fleetd.error || "No control socket.")} Start the control plane, then refresh.</p>
         <pre>${esc(command)}</pre>
         <div class="row mt-10">
           <button type="button" class="btn small ghost" data-copy="${esc(command)}">Copy start command</button>
@@ -363,220 +331,71 @@ function renderServices(data) {
 function renderOverview(data) {
   const fleet = data.fleetd;
   const summary = data.summary;
-  const vm = data.vm || { vms: [] };
-  const content = data.content || {};
-  const fleetClass = fleet.running ? "ok" : "bad";
-  const contentServing = content.available && content.http && content.http.serving;
-  const serviceNames = Object.keys(fleet.services || {}).sort();
-  const mini = serviceNames.length ? serviceNames.map((name) => {
+  const pending = fleet.pending || [];
+  const readOnly = data.config.read_only;
+  const locked = readOnly || !fleet.running;
+  const names = Object.keys(fleet.services || {}).sort();
+  const rows = names.length ? names.map((name) => {
     const service = fleet.services[name];
     const status = serviceState(service);
-    return `<tr data-nav="services">
-      <td><span class="name">${esc(name)}</span><div class="sub">${esc((service.app || {}).title || "no tile")}</div></td>
+    return `<tr>
+      <td><div class="name">${esc(name)}</div><div class="sub">${esc((service.app || {}).title || "no tile")}</div></td>
       <td>${badge(`${status.healthy}/${status.desired}`, status.kind)}</td>
       <td class="mono small">${esc(service.listen || "—")}</td>
+      <td class="actions">
+        <button type="button" class="btn small ghost" data-action="scale" data-service="${esc(name)}" ${locked ? "disabled" : ""}>Scale</button>
+      </td>
     </tr>`;
-  }).join("") : `<tr><td colspan="3"><div class="notice">No services registered.</div></td></tr>`;
-
-  const recent = (data.audit || []).slice(0, 8);
+  }).join("") : `<tr><td colspan="4"><div class="notice">No services registered.</div></td></tr>`;
+  const first = pending[0];
   return `
-    <div class="grid cols-4">
-      <button type="button" class="stat ${fleetClass}" data-nav="services">
+    <div class="grid cols-3">
+      <div class="stat ${fleet.running ? "ok" : "bad"}">
         <span class="label">fleetd</span>
         <span class="value">${fleet.running ? "up" : "down"}</span>
         <span class="detail">${fleet.running ? `${summary.healthy}/${summary.replicas} replicas · ${esc(fleet.autonomy || "?")}` : "control socket unavailable"}</span>
-      </button>
-      <button type="button" class="stat" data-nav="services">
+      </div>
+      <div class="stat">
         <span class="label">Services</span>
         <span class="value">${summary.services}</span>
         <span class="detail">${summary.replicas} replicas · ${summary.tiles} tiles</span>
-      </button>
-      <button type="button" class="stat ${summary.pending ? "warn" : ""}" data-nav="approvals">
-        <span class="label">Pending approvals</span>
-        <span class="value">${summary.pending}</span>
+      </div>
+      <div class="stat ${pending.length ? "warn" : ""}">
+        <span class="label">Pending</span>
+        <span class="value">${pending.length}</span>
         <span class="detail">autonomy ${esc(fleet.autonomy || "unknown")}</span>
-      </button>
-      <button type="button" class="stat ${vm.vms.length ? "accent" : ""}" data-nav="vm">
-        <span class="label">Test VM</span>
-        <span class="value">${vm.vms.length ? `${vm.vms.length}` : "0"}</span>
-        <span class="detail">${vm.vms.length ? `pid ${esc(vm.vms[0].pid)} · ${fmtDuration(vm.vms[0].uptime_seconds)}` : "standalone 9vm not found"}</span>
-      </button>
-      <button type="button" class="stat ${contentServing ? "ok" : "warn"}" data-nav="content">
-        <span class="label">Content 9P</span>
-        <span class="value">${contentServing ? "serving" : "down"}</span>
-        <span class="detail">${content.available ? `port ${esc(content.http.port)} · ${summary.apps} static apps` : "content dir missing"}</span>
-      </button>
-      <button type="button" class="stat" data-nav="content">
-        <span class="label">Media library</span>
-        <span class="value">${esc(content.media?.play_files ?? "—")}</span>
-        <span class="detail">${fmtBytes(content.media?.play_bytes)} playable · ${esc(content.media?.thumb_files ?? "—")} thumbs</span>
-      </button>
-      <button type="button" class="stat" data-nav="audit">
-        <span class="label">Audit rows</span>
-        <span class="value">${(data.audit || []).length + (data.web_audit || []).length}</span>
-        <span class="detail">fleet decisions + admin actions</span>
-      </button>
-      <button type="button" class="stat" data-nav="agent">
-        <span class="label">Agent edge</span>
-        <span class="value mono">${esc((fleet.namespace || "").replace(/^tcp!/, "").replace(/!/, ":") || "—")}</span>
-        <span class="detail">fleet namespace · MCP over the socket</span>
-      </button>
-    </div>
-
-    <div class="split">
-      <div class="card">
-        <div class="card-head">
-          <div><h2>Control plane</h2><p>Desired replicas are reconciled by fleetd.</p></div>
-          <button type="button" class="btn small ghost" data-nav="services">All services</button>
-        </div>
-        <div class="table-wrap">
-          <table class="data">
-            <thead><tr><th>Service</th><th>Replicas</th><th>Endpoint</th></tr></thead>
-            <tbody>${mini}</tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div><h2>Recent decisions</h2><p>Proposed, observed, executed, denied.</p></div>
-          <button type="button" class="btn small ghost" data-nav="audit">Audit</button>
-        </div>
-        ${recent.length ? `
-          <div class="table-wrap">
-            <table class="data">
-              <thead><tr><th>When</th><th>Decision</th><th>Summary</th></tr></thead>
-              <tbody>
-                ${recent.map((row) => `<tr><td class="mono small">${fmtAgo(row.time)}</td><td>${badge(row.decision, row.decision === "executed" ? "ok" : row.decision === "denied" ? "bad" : "plain")}</td><td class="small">${esc(row.summary)}</td></tr>`).join("")}
-              </tbody>
-            </table>
-          </div>` : `<div class="notice">No audit rows yet.</div>`}
       </div>
     </div>
 
     <div class="card">
-      <div class="card-head"><div><h2>Layers</h2><p>One control plane, three edges, one gate.</p></div></div>
-      <pre class="panel">browser ── HTTP/JSON ──> fleet-web (this panel) ── Unix socket ──┐
-agent   ── MCP ────────> fleet_mcp.py ──────────────────────────────┼──> fleetd
-tablet  ── Watch UI ───> approvals / audit ─────────────────────────┘
-                            │
-                            └── 9vm pods · process pods · 9P namespace</pre>
-    </div>`;
-}
-
-function renderVM(data) {
-  const vm = data.vm || { vms: [], host: {} };
-  const host = vm.host || {};
-  const header = `
-    <div class="grid cols-4">
-      <div class="stat"><span class="label">Host uptime</span><span class="value mono">${fmtDuration(host.uptime_seconds)}</span><span class="detail">boot ${fmtTime(host.boot)}</span></div>
-      <div class="stat"><span class="label">CPUs</span><span class="value">${esc(host.cpus ?? "—")}</span><span class="detail">load ${(host.load || []).map((n) => Number(n).toFixed(2)).join(" · ") || "—"}</span></div>
-      <div class="stat ${vm.vms.length ? "accent" : "warn"}"><span class="label">9vm guests</span><span class="value">${vm.vms.length}</span><span class="detail">standalone test VM</span></div>
-      <div class="stat"><span class="label">Lifecycle</span><span class="value fs-17">read-only</span><span class="detail">not managed by fleetd</span></div>
+      <div class="card-head">
+        <div><h2>Services</h2><p>Desired replicas are reconciled by fleetd.</p></div>
+        <button type="button" class="btn small ghost" data-nav="services">All services</button>
+      </div>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>Service</th><th>Replicas</th><th>Endpoint</th><th class="actions">Actions</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
     </div>
-    <div class="notice">${esc(vm.note || "Standalone test VM.")}</div>`;
 
-  if (!vm.vms.length) {
-    return header + `
-      <div class="card">
-        <div class="card-head"><div><h2>No standalone 9vm process</h2><p>Start the test guest from a terminal; the panel will pick it up from /proc.</p></div></div>
-        <pre class="panel">/home/scott/Repo/9vm/9vm -c bootargs=local!#9/0 nobootprompt=local console=0 \\
-  -disk /tmp/9vm-inferno/root.img /tmp/9vm-inferno/ipc.elf</pre>
-      </div>`;
-  }
-
-  const cards = vm.vms.map((guest) => {
-    const sockets = guest.sockets || [];
-    return `
-      <div class="card">
-        <div class="card-head">
-          <div><h2>9vm · pid ${esc(guest.pid)}</h2><p>${esc(guest.state || "")} · ${esc(guest.user || "")} · up ${fmtDuration(guest.uptime_seconds)}</p></div>
-          ${badge("standalone", "warn")}
-        </div>
-        <div class="grid cols-2">
-          <dl class="kv">
-            <dt>PID</dt><dd class="mono">${esc(guest.pid)}</dd>
-            <dt>Started</dt><dd>${fmtTime(guest.started)} <span class="muted small">(${fmtAgo(guest.started)})</span></dd>
-            <dt>RSS</dt><dd class="mono">${fmtBytes((guest.rss_kb || 0) * 1024)}</dd>
-            <dt>Threads</dt><dd class="mono">${esc(guest.threads ?? "—")}</dd>
-            <dt>Kernel</dt><dd class="mono">${esc(guest.kernel || "—")}</dd>
-            <dt>Disk image</dt><dd class="mono">${esc(guest.disk || "—")}</dd>
-            <dt>Boot args</dt><dd class="mono">${esc(guest.bootargs || "—")}</dd>
-            <dt>Console</dt><dd class="mono">${esc(guest.tty || "—")}</dd>
-            <dt>Working dir</dt><dd class="mono">${esc(guest.cwd || "—")}</dd>
-          </dl>
-          <div>
-            <h3 class="section-title">Sockets</h3>
-            ${sockets.length ? `
-              <div class="table-wrap">
-                <table class="data">
-                  <thead><tr><th>Proto</th><th>Address</th><th>Port</th><th>State</th></tr></thead>
-                  <tbody>${sockets.map((sock) => `<tr><td class="mono small">${esc(sock.proto)}</td><td class="mono small">${esc(sock.address)}</td><td class="mono small">${esc(sock.port)}</td><td class="small">${esc(sock.state)}</td></tr>`).join("")}</tbody>
-                </table>
-              </div>` : `<div class="notice">No sockets open in this guest.</div>`}
+    <div class="card">
+      <div class="card-head">
+        <div><h2>Pending changes</h2><p>${pending.length ? `${pending.length} waiting for a decision.` : "Nothing waiting."}</p></div>
+        <button type="button" class="btn small ghost" data-nav="approvals">Approvals</button>
+      </div>
+      ${first ? `
+        <div class="card bg-soft">
+          <div class="card-head">
+            <div><h2>${esc(first.summary || first.kind)}</h2><p>id ${esc(first.id)} · ${fmtAgo(first.created)} · ${esc(first.kind)}</p></div>
+            ${badge("pending", "warn")}
           </div>
-        </div>
-        <h3 class="section-title mt-16">Command line</h3>
-        <pre class="panel">${esc(guest.cmdline || guest.argv.join(" "))}</pre>
-      </div>`;
-  }).join("");
-
-  return header + cards;
-}
-
-function renderContent(data) {
-  const content = data.content || {};
-  if (!content.available) {
-    return `<div class="card"><div class="card-head"><div><h2>Content unavailable</h2><p>${esc(content.error || "not found")}</p></div></div>
-      <p class="muted">Pass <code>--content</code> to point the panel at the static fleet directory.</p></div>`;
-  }
-  const media = content.media || {};
-  const calendar = content.calendar || {};
-  const http = content.http || {};
-  const apps = content.apps || [];
-  return `
-    <div class="grid cols-4">
-      <div class="stat ${http.serving ? "ok" : "bad"}"><span class="label">9P listener</span><span class="value">${http.serving ? "serving" : "down"}</span><span class="detail">port ${esc(http.port)} · ${http.serving ? "u9fs/socat" : "no listener"}</span></div>
-      <div class="stat"><span class="label">Playable media</span><span class="value">${esc(media.play_files ?? "—")}</span><span class="detail">${fmtBytes(media.play_bytes)} in play/</span></div>
-      <div class="stat"><span class="label">Thumbnails</span><span class="value">${esc(media.thumb_files ?? "—")}</span><span class="detail">${fmtBytes(media.thumb_bytes)} in thumbs/</span></div>
-      <div class="stat"><span class="label">Calendar</span><span class="value">${esc(calendar.files ?? "—")}</span><span class="detail">${esc(calendar.status || "no status")}</span></div>
-    </div>
-
-    <div class="split">
-      <div class="card">
-        <div class="card-head"><div><h2>Static fleet</h2><p>${esc(content.path)}</p></div>${badge("read-only", "plain")}</div>
-        <h3 class="section-title">status</h3>
-        <pre class="panel">${esc(content.status || "(empty)")}</pre>
-        <h3 class="section-title mt-14">media.status</h3>
-        <pre class="panel">${esc(media.status || "(empty)")}</pre>
-      </div>
-      <div class="card">
-        <div class="card-head"><div><h2>Files</h2><p>Content namespace roots.</p></div></div>
-        ${(content.files || []).length ? `
-          <table class="data">
-            <thead><tr><th>File</th><th>Size</th><th>Modified</th></tr></thead>
-            <tbody>${content.files.map((file) => `<tr><td class="mono small">${esc(file.name)}</td><td class="num">${fmtBytes(file.size)}</td><td class="small">${fmtAgo(file.mtime)}</td></tr>`).join("")}</tbody>
-          </table>` : `<div class="notice">No content files found.</div>`}
-        <p class="fine mt-12">${esc(content.note || "")}</p>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head"><div><h2>Static Dis apps</h2><p>The tablet's user-facing registry.</p></div></div>
-      ${apps.length ? `
-        <div class="table-wrap">
-          <table class="data">
-            <thead><tr><th>Name</th><th>Title</th><th>Dis</th><th>Mode</th><th>Snapshot</th><th>Context</th></tr></thead>
-            <tbody>${apps.map((app) => `<tr>
-              <td class="mono">${esc(app.name)}</td>
-              <td>${esc(app.title || "")}</td>
-              <td class="mono small">${esc(app.dis || "")}</td>
-              <td>${badge(app.mode || "service", "plain")}</td>
-              <td class="mono small">${esc(app.snap || "")}</td>
-              <td class="mono small">${esc(app.context || "")}</td>
-            </tr>`).join("")}</tbody>
-          </table>
-        </div>` : `<div class="notice">No static apps.</div>`}
+          <div class="card-actions">
+            <button type="button" class="btn small" data-approve="${esc(first.id)}" ${locked ? "disabled" : ""}>Approve</button>
+            <button type="button" class="btn small ghost" data-abort="${esc(first.id)}" ${locked ? "disabled" : ""}>Abort</button>
+          </div>
+        </div>` : `<div class="notice">Agents in <code>suggest</code> mode will appear here.</div>`}
     </div>`;
 }
 
@@ -626,96 +445,6 @@ function renderApprovals(data) {
                                   └─ execute: apply now
                                               │
                                               └─ audit row + updated tiles</pre>
-    </div>`;
-}
-
-function renderAudit(data) {
-  const rows = data.audit || [];
-  const actions = data.web_audit || [];
-  const decisionKind = (decision) => {
-    if (decision === "executed" || decision === "approved") return "ok";
-    if (decision === "denied" || decision === "aborted") return "bad";
-    if (decision === "proposed") return "warn";
-    return "plain";
-  };
-  return `
-    <div class="card">
-      <div class="card-head"><div><h2>Fleet decisions</h2><p>${rows.length} recent rows from <code>audit.log</code>.</p></div><button type="button" class="btn small ghost" data-refresh="1">Refresh</button></div>
-      ${rows.length ? `
-        <div class="table-wrap">
-          <table class="data">
-            <thead><tr><th>When</th><th>Decision</th><th>Summary</th></tr></thead>
-            <tbody>${rows.map((row) => `<tr>
-              <td class="small" title="${esc(fmtTime(row.time))}">${fmtAgo(row.time)}</td>
-              <td>${badge(row.decision, decisionKind(row.decision))}</td>
-              <td class="small">${esc(row.summary)}</td>
-            </tr>`).join("")}</tbody>
-          </table>
-        </div>` : `<div class="notice">No audit rows.</div>`}
-    </div>
-
-    <div class="card">
-      <div class="card-head"><div><h2>Admin actions</h2><p>${actions.length} recent rows from this panel.</p></div></div>
-      ${actions.length ? `
-        <div class="table-wrap">
-          <table class="data">
-            <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Target</th><th>Result</th></tr></thead>
-            <tbody>${actions.map((row) => `<tr>
-              <td class="small" title="${esc(fmtTime(row.time))}">${fmtAgo(row.time)}</td>
-              <td class="mono small">${esc(row.actor)}</td>
-              <td>${badge(row.action, "plain")}</td>
-              <td class="mono small">${esc(row.target)}</td>
-              <td class="small">${esc(row.result)}</td>
-            </tr>`).join("")}</tbody>
-          </table>
-        </div>` : `<div class="notice">No admin actions recorded yet.</div>`}
-    </div>`;
-}
-
-function renderAgent(data) {
-  const fleet = data.fleetd;
-  const config = data.config;
-  const proposals = (data.audit || []).filter((row) => ["proposed", "executed", "denied", "observed"].includes(row.decision)).slice(0, 10);
-  const namespace = fleet.namespace || "";
-  return `
-    <div class="grid cols-3">
-      <div class="stat"><span class="label">Control socket</span><span class="value mono fs-14">${esc(config.socket)}</span><span class="detail">${fleet.running ? "reachable" : "not running"}</span></div>
-      <div class="stat"><span class="label">9P namespace</span><span class="value mono fs-14">${esc(namespace || "disabled")}</span><span class="detail">merged fleet tree</span></div>
-      <div class="stat ${fleet.autonomy === "execute" ? "warn" : "accent"}"><span class="label">Autonomy</span><span class="value fs-20">${esc(fleet.autonomy || "unknown")}</span><span class="detail">one gate for agents and humans</span></div>
-    </div>
-
-    <div class="split">
-      <div class="card">
-        <div class="card-head"><div><h2>Proposal loop</h2><p>Agents never get a shell. They write proposals.</p></div></div>
-        <pre class="panel">read context  ──> propose action ──> validate + gate
-                                         │
-                  observe ───────────────┘ audit only
-                  suggest ──> pending ──> approve / abort
-                  execute ──> apply ────> result + audit
-                                         │
-                                         └─> read result, decide next</pre>
-        <p class="fine mt-12">The local reflex classifier and the host 27B planner are optional advisors. The fleetd autonomy setting and the human approval surface remain the authority.</p>
-      </div>
-      <div class="card">
-        <div class="card-head"><div><h2>MCP edge</h2><p>LLM-facing tools over the same socket.</p></div></div>
-        <dl class="kv">
-          <dt>Server</dt><dd class="mono">${esc(config.mcp_server || "scripts/fleet_mcp.py")}</dd>
-          <dt>Socket</dt><dd class="mono">${esc(config.socket)}</dd>
-          <dt>Tools</dt><dd class="mono small">fleet_status · fleet_list_tiles · fleet_apps<br>fleet_autonomy · fleet_pending · fleet_approve · fleet_abort<br>fleet_create_tile · fleet_delete_tile · fleet_read_tile<br>fleet_scale · fleet_restart · fleet_logs</dd>
-          <dt>Tablet</dt><dd>Watch reads the same pending/approve/abort files.</dd>
-        </dl>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head"><div><h2>Recent gate decisions</h2><p>Proposed, observed, executed, denied.</p></div><button type="button" class="btn small ghost" data-nav="audit">Full audit</button></div>
-      ${proposals.length ? `
-        <div class="table-wrap">
-          <table class="data">
-            <thead><tr><th>When</th><th>Decision</th><th>Summary</th></tr></thead>
-            <tbody>${proposals.map((row) => `<tr><td class="small">${fmtAgo(row.time)}</td><td>${badge(row.decision, row.decision === "executed" ? "ok" : row.decision === "denied" ? "bad" : "plain")}</td><td class="small">${esc(row.summary)}</td></tr>`).join("")}</tbody>
-          </table>
-        </div>` : `<div class="notice">No gate decisions yet.</div>`}
     </div>`;
 }
 
