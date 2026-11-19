@@ -478,7 +478,8 @@ The fleet has three autonomy modes:
 ```text
 observe   audit the request; change nothing
 suggest   queue the request; the tablet Watch approves it
-execute   apply immediately (the default)
+execute   apply immediately
+suggest   the default; queue the change for approval
 ```
 
 `fleet/autonomy` is readable and writable.  In `suggest` mode,

@@ -303,7 +303,9 @@ class Agent:
         self._namespace: Optional[FleetNamespace] = None
         self._lock = asyncio.Lock()
         self.loop: Optional[asyncio.AbstractEventLoop] = None
-        self.autonomy = "execute"
+        # Fail closed: a fresh state directory must not let an agent
+        # change tiles without approval.  state/autonomy overrides this.
+        self.autonomy = "suggest"
         self.pending: dict[str, dict[str, Any]] = {}
         self._audit_lock = threading.Lock()
 

@@ -96,7 +96,8 @@ def fleet_autonomy(mode: Optional[str] = None) -> dict:
     Modes:
       observe  record the request in the audit log, change nothing
       suggest  queue the change; the user approves it on the tablet Watch
-      execute  apply immediately (the default)
+      execute  apply immediately
+      suggest is the default, so an unapproved change queues
 
     Call with no mode to read the current setting.
     """
