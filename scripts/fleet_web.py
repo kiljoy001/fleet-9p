@@ -1488,9 +1488,32 @@ def _parser() -> argparse.ArgumentParser:
         default=Path.home() / ".config/fleetd/web-token",
         help="admin token file")
     parser.add_argument(
+        "--wait", type=float, default=30.0,
+        help="seconds to wait for fleetd at startup (default 30; 0 fails now)")
+    parser.add_argument(
         "--read-only", action="store_true",
         help="serve the panel but refuse every mutating action")
     return parser
+
+
+def wait_for_fleetd(socket_path: Path, timeout: float) -> None:
+    """Block until fleetd answers a status request, or raise FleetError.
+
+    The panel has no useful standalone mode: every view reads fleetd.  A
+    missing or dead daemon is an error, not a state to render.
+    """
+    deadline = time.monotonic() + max(0.0, timeout)
+    last = fleetclient.FleetError(
+        f"fleetd is not running (no socket at {socket_path})")
+    while True:
+        try:
+            fleetclient.ctl({"cmd": "status"}, socket_path, timeout=2.0)
+            return
+        except fleetclient.FleetError as exc:
+            last = exc
+        if time.monotonic() >= deadline:
+            raise last
+        time.sleep(0.25)
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -1525,6 +1548,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         namespace_port=args.namespace_port,
     )
     state = WebState(config=config, token=token)
+
+    try:
+        wait_for_fleetd(config.socket, args.wait)
+    except fleetclient.FleetError as exc:
+        print(f"fleet-web: {exc}", file=sys.stderr)
+        print("fleet-web: start fleetd first; the panel has no standalone mode",
+              file=sys.stderr)
+        return 1
 
     servers: list[FleetHTTPServer] = []
     for host in hosts:

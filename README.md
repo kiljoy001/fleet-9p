@@ -556,7 +556,7 @@ edge, the tablet, and every service keep speaking the Unix socket or 9P.
 ```sh
 cd /home/scott/Repo/fleet-9p
 
-# fleetd first (the panel explains how if it is missing)
+# fleetd first; the panel exits if the daemon does not answer
 .venv/bin/fleetd --manifest apps/ \
   --socket ~/.local/state/fleetd/fleetd.sock \
   --state  ~/.local/state/fleetd \
@@ -565,6 +565,14 @@ cd /home/scott/Repo/fleet-9p
 # then the admin edge
 .venv/bin/python scripts/fleet_web.py --host 127.0.0.1 --port 5661
 ```
+
+The panel is a client, not a standalone dashboard: it sends a `status`
+request to the control socket before it binds, waits up to `--wait`
+seconds (default 30; `0` fails immediately), and exits with an error if
+fleetd is not there.  `fleet-web.service` is `Requires=` and `BindsTo=`
+`fleetd.service`, so the pair starts and stops together.  If fleetd dies
+while the panel is up, the page reports the error until the panel is
+restarted.
 
 Bind additional admin addresses by repeating `--host`:
 

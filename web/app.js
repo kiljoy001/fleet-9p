@@ -178,15 +178,12 @@ function renderBanner() {
   const data = state.data;
   const parts = [];
   if (!data.fleetd.running) {
-    const command = data.config.start_command;
     parts.push(`
       <div class="alert bad">
-        <h2>fleetd is not running</h2>
-        <p>${esc(data.fleetd.error || "No control socket.")} Start the control plane, then refresh.</p>
-        <pre>${esc(command)}</pre>
+        <h2>fleetd is unreachable</h2>
+        <p>${esc(data.fleetd.error || "No control socket.")} Restart the control plane; the panel has no standalone mode.</p>
         <div class="row mt-10">
-          <button type="button" class="btn small ghost" data-copy="${esc(command)}">Copy start command</button>
-          <button type="button" class="btn small ghost" data-refresh="1">Refresh</button>
+          <button type="button" class="btn small ghost" data-refresh="1">Retry</button>
         </div>
       </div>`);
   }
