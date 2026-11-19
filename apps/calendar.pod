@@ -3,19 +3,14 @@ kind=pod
 name=calendar
 replicas=2
 
-runtime=9vm
+runtime=process
 base_port=5760
 listen_host=0.0.0.0
 listen_port=5664
+command=socat TCP4-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork "EXEC:/usr/local/bin/u9fs -a none -m 65536 -u scott /home/scott/Repo/fleet-9p/apps/calendar/data"
 policy=round-robin
 
-vm.bin=/home/scott/Repo/9vm/9vm
-vm.kernel=/tmp/9vm-inferno/ipc.elf
-vm.image=/tmp/9vm-inferno/root.img
-vm.ram=512
 
-data=/home/scott/Repo/fleet-9p/apps/calendar/data
-guest_cmd=listen -A tcp!*!{port} {/dis/export.dis -a /n/host/data}
 
 app.title=Calendar
 app.context=calendar:

@@ -124,6 +124,10 @@ def _start(tmp_path: Path):
     (pods / "base.pod").write_text(_pod(base, "base", "Base"))
     sock = tmp_path / "fleetd.sock"
     state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    # These tests exercise applied changes; the gate itself is covered by
+    # test_watch_gate_holds_a_tile_until_approved, which writes its own mode.
+    (state / "autonomy").write_text("execute\n")
     port = _free_port()
     agent = Agent(pods, sock, state, interval=0.2, restart_delay=0.2,
                   namespace_port=port)

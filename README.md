@@ -163,11 +163,26 @@ Each replica is a separate `emu-g` process with its own namespace and its
 own `/tmp/fleetpayload-<index>` tree.  Scaling to three starts three Dis
 instances behind the same endpoint.
 
+### Host 9P data services
+
+The sample pods and every data tile created through the agent interface
+use `runtime=process`:
+
+```text
+command=socat TCP4-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork
+        "EXEC:/usr/local/bin/u9fs -a none -m 65536 -u scott <data-tree>"
+```
+
+The router exposes that host 9P tree to clients.  This is the default
+rootless path: no TAP, no bridge, no `CAP_NET_ADMIN`; just a loopback
+socket and 9P.  Agent-created tiles are host 9P trees for the same
+reason, so `fleet_create_tile` works without privileges.
+
 ### 9vm runtime
 
-`runtime: "9vm"` is the real deployment path: one native Purgatorio guest
-per replica, using the virtio-net driver from
-`9vm/inferno`.
+`runtime: "9vm"` is the compute runtime: one native Purgatorio guest per
+replica for code that must not run in the fleetd process.  It uses the
+virtio-net driver from `9vm/inferno` and is not required for data tiles.
 
 For every replica the agent:
 
@@ -748,8 +763,9 @@ mount -A tcp!127.0.0.1!5657 /n/cal       # Inferno / 9front
   coordinated.
 - Health is a read of one path.  A service that can answer the health path
   but not serve the full tree will still receive traffic.
-- The sample calendar service still uses the `process` runtime; porting it
-  to a Dis payload is independent of the control plane.
+- The sample data services use host 9P (`process`); the 9vm runtime is
+  for compute guests.  Rootless compute uses hostfs (`-r`) for input and
+  output rather than a TAP-backed guest 9P server.
 
 The next layer is a node agent plus a controller: nodes register, the
 controller schedules replicas, and the router watches the resulting endpoint

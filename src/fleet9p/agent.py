@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import platform
+import pwd
 import shutil
 import signal
 import subprocess
@@ -1333,20 +1334,24 @@ class Agent:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text)
 
-        defaults = podfile.DEFAULTS
+        # A data tile is a host 9P server over a loopback socket, not
+        # a TAP-backed 9vm.  That keeps tile creation rootless: no
+        # CAP_NET_ADMIN, no bridge, and the tablet still mounts the same
+        # router endpoint.
+        u9fs = shutil.which("u9fs") or "/usr/local/bin/u9fs"
+        socat = shutil.which("socat") or "/usr/bin/socat"
+        user = pwd.getpwuid(os.getuid()).pw_name
+        command = (f"{socat} TCP4-LISTEN:{{port}},bind=127.0.0.1,"
+                   f"reuseaddr,fork \"EXEC:{u9fs} -a none -m 65536 "
+                   f"-u {user} {root}\"")
         lines = [
             "schema=fleet",
             "kind=pod",
             f"name={name}",
             f"replicas={replicas}",
-            "runtime=9vm",
+            "runtime=process",
             "listen_host=0.0.0.0",
-            f"vm.bin={DEFAULT_VM_BIN[normalized_arch()]}",
-            f"vm.kernel={defaults['vm_kernel']}",
-            f"vm.image={defaults['vm_image']}",
-            f"vm.ram={defaults['vm_ram']}",
-            f"data={root}",
-            "guest_cmd=listen -A tcp!*!{port} {/dis/export.dis -a /n/host/data}",
+            f"command={command}",
             f"app.title={clean_title}",
             f"app.snap=fleet/{name}/status",
             "app.managed=tile",

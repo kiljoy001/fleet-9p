@@ -45,9 +45,10 @@ def test_create_tile_writes_data_tree_and_pod(tmp_path: Path) -> None:
     assert "app.snap=fleet/weather/status" in text
     assert "app.managed=tile" in text
     assert "app.expires=" in text
-    assert f"data={root}" in text
+    assert "runtime=process" in text
+    assert "command=" in text and "u9fs" in text and str(root) in text
     assert "health.path=weather/status" in text
-    assert "/dis/export.dis" in text
+    assert "/dis/export.dis" not in text
 
 
 def test_create_launcher_tile_has_no_replicas(tmp_path: Path) -> None:

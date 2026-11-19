@@ -3,19 +3,13 @@ kind=pod
 name=notes
 replicas=1
 
-runtime=9vm
+runtime=process
 base_port=5780
 listen_host=0.0.0.0
 listen_port=5666
+command=socat TCP4-LISTEN:{port},bind=127.0.0.1,reuseaddr,fork "EXEC:/usr/local/bin/u9fs -a none -m 65536 -u scott /home/scott/Repo/fleet-9p/apps/notes/data"
 
-vm.bin=/home/scott/Repo/9vm/9vm
-vm.kernel=/tmp/9vm-inferno/ipc.elf
-vm.image=/tmp/9vm-inferno/root.img
-vm.ram=512
 
-payload=/home/scott/Repo/fleet-9p/apps/notes/notesfs.dis
-guest_dis=/n/host/payload.dis
-persistent=true
 
 app.title=Notebook
 app.snap=fleet/notes/status
