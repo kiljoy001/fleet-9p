@@ -101,6 +101,7 @@ class WebConfig:
     port: int
     read_only: bool = False
     namespace_port: int = 5658
+    grid: Path = Path.home() / ".local/state/fleetd/grid"
 
 
 @dataclass
@@ -834,6 +835,7 @@ def collect_overview(state: WebState) -> dict[str, Any]:
         "audit": parse_audit(_tail_text(audit_path)),
         "web_audit": parse_web_audit(_tail_text(web_audit_path)),
         "logs": service_logs(config),
+        "grid": collect_grid(config),
         "config": {
             "socket": str(config.socket),
             "state": str(config.state),
@@ -842,6 +844,7 @@ def collect_overview(state: WebState) -> dict[str, Any]:
             "content_port": config.content_port,
             "registry": str(config.registry),
             "server_apps": str(config.server_apps),
+            "grid": str(config.grid),
             "read_only": config.read_only,
             "namespace_port": config.namespace_port,
             "start_command": _start_command(config),
@@ -851,6 +854,232 @@ def collect_overview(state: WebState) -> dict[str, Any]:
         },
         "errors": errors,
     }
+
+
+def _grid_assign(path: Path) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for raw in _text(path).splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) < 4:
+            rows.append({"name": fields[0] if fields else "?",
+                         "error": "expected name addr spec port"})
+            continue
+        rows.append({"name": fields[0], "addr": fields[1],
+                     "spec": fields[2], "port": fields[3]})
+    return rows
+
+
+def collect_grid(config: WebConfig) -> dict[str, Any]:
+    """Read the grid management directory.
+
+    The host agent owns vms/ and the VMs write status/; the panel and the
+    manager write assign/.  Everything here is files: no grid daemon is
+    required just to look at the state.
+    """
+    root = config.grid
+    out: dict[str, Any] = {
+        "available": root.is_dir(),
+        "path": str(root),
+        "vms": [],
+        "mounts": [],
+        "assign": {},
+        "table": "",
+        "errors": [],
+    }
+    if not root.is_dir():
+        out["errors"].append(f"no grid directory at {root}")
+        return out
+
+    assigns: dict[str, list[dict[str, Any]]] = {}
+    adir = root / "assign"
+    if adir.is_dir():
+        for path in sorted(adir.iterdir()):
+            if not path.is_file() or path.name.endswith(".tmp"):
+                continue
+            rows = _grid_assign(path)
+            assigns[path.name] = rows
+            out["assign"][path.name] = rows
+            for row in rows:
+                if row.get("error"):
+                    out["errors"].append(
+                        f"{path.name}: {row['name']}: {row['error']}")
+    else:
+        out["errors"].append(f"no {adir}")
+
+    statuses: dict[tuple[str, str], dict[str, str]] = {}
+    sdir = root / "status"
+    if sdir.is_dir():
+        for path in sorted(sdir.iterdir()):
+            if not path.is_file():
+                continue
+            for raw in _text(path).splitlines():
+                line = raw.strip()
+                if not line or line.startswith("vm="):
+                    continue
+                fields = line.split()
+                if len(fields) < 2:
+                    continue
+                record = {"name": fields[0], "state": fields[1]}
+                for field in fields[2:]:
+                    key, _, value = field.partition("=")
+                    if key:
+                        record[key] = value
+                statuses[(path.name, fields[0])] = record
+    else:
+        out["errors"].append(f"no {sdir}")
+
+    names = set(assigns)
+    names.update(vm for vm, _ in statuses)
+    vdir = root / "vms"
+    if vdir.is_dir():
+        names.update(path.name for path in vdir.iterdir() if path.is_dir())
+
+    for vm in sorted(names):
+        meta = vdir / vm
+        workers = sum(1 for svm, _ in statuses if svm == vm)
+        state = _text(meta / "state").strip()
+        if not state:
+            state = "running" if workers else "unknown"
+        out["vms"].append({
+            "id": vm,
+            "host": _text(meta / "host").strip(),
+            "state": state,
+            "desired": _text(meta / "desired").strip(),
+            "capacity": _text(meta / "capacity").strip(),
+            "workers": workers,
+            "mounts": len([r for r in assigns.get(vm, []) if not r.get("error")]),
+        })
+
+    seen: dict[str, str] = {}
+    for vm, rows in assigns.items():
+        for row in rows:
+            if row.get("error"):
+                continue
+            name = row["name"]
+            if name in seen and seen[name] != vm:
+                out["errors"].append(
+                    f"mount {name} is assigned to both {seen[name]} and {vm}")
+            seen[name] = vm
+            status = statuses.get((vm, name), {})
+            out["mounts"].append({
+                "name": name,
+                "vm": vm,
+                "state": status.get("state") or "starting",
+                "pid": status.get("pid") or "",
+                "port": status.get("port") or row["port"],
+                "addr": status.get("addr") or row["addr"],
+                "spec": status.get("spec") or row["spec"],
+                "desired_port": row["port"],
+                "desired_addr": row["addr"],
+                "error": status.get("err") or "",
+            })
+    for (vm, name), status in statuses.items():
+        if name in seen and seen.get(name) == vm:
+            continue
+        out["mounts"].append({
+            "name": name,
+            "vm": vm,
+            "state": status.get("state") or "unknown",
+            "pid": status.get("pid") or "",
+            "port": status.get("port") or "",
+            "addr": status.get("addr") or "",
+            "spec": status.get("spec") or "",
+            "desired_port": "",
+            "desired_addr": "",
+            "error": status.get("err") or "not in the assignment",
+        })
+    out["mounts"].sort(key=lambda row: (row["name"], row["vm"]))
+    out["table"] = _text(root / "table")
+    return out
+
+
+def _grid_rows(config: WebConfig, vm: str) -> list[dict[str, Any]]:
+    if SERVICE_RE.match(vm) is None:
+        raise ValueError("invalid VM name")
+    return [row for row in _grid_assign(config.grid / "assign" / vm)
+            if not row.get("error")]
+
+
+def _grid_write(config: WebConfig, vm: str,
+                rows: list[dict[str, Any]]) -> None:
+    if SERVICE_RE.match(vm) is None:
+        raise ValueError("invalid VM name")
+    path = config.grid / "assign" / vm
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = "".join(
+        f"{row['name']} {row['addr']} {row['spec']} {row['port']}\n"
+        for row in rows)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text)
+    os.replace(temporary, path)
+
+
+def _grid_check_mount(name: str, addr: str, spec: str, port: Any) -> int:
+    if SERVICE_RE.match(name) is None:
+        raise ValueError("invalid mount name")
+    if not addr or len(addr) > 256 or any(c.isspace() for c in addr):
+        raise ValueError("invalid mount address")
+    if spec and (len(spec) > 256 or any(c.isspace() for c in spec)):
+        raise ValueError("invalid attach spec")
+    try:
+        number = int(port)
+    except (TypeError, ValueError):
+        raise ValueError("port must be an integer")
+    if number < 1 or number > 65535:
+        raise ValueError("port must be between 1 and 65535")
+    return number
+
+
+def grid_move(config: WebConfig, name: str, source: str,
+              target: str) -> None:
+    if source == target:
+        raise ValueError("source and target are the same VM")
+    rows = _grid_rows(config, source)
+    moved = [row for row in rows if row["name"] == name]
+    if not moved:
+        raise ValueError(f"{name} is not assigned to {source}")
+    remain = [row for row in rows if row["name"] != name]
+    target_rows = _grid_rows(config, target)
+    if any(row["name"] == name for row in target_rows):
+        raise ValueError(f"{name} is already assigned to {target}")
+    _grid_write(config, source, remain)
+    _grid_write(config, target, target_rows + [moved[0]])
+
+
+def grid_remove(config: WebConfig, vm: str, name: str) -> None:
+    rows = _grid_rows(config, vm)
+    remain = [row for row in rows if row["name"] != name]
+    if len(remain) == len(rows):
+        raise ValueError(f"{name} is not assigned to {vm}")
+    _grid_write(config, vm, remain)
+
+
+def grid_add(config: WebConfig, vm: str, name: str, addr: str,
+             spec: str, port: Any) -> None:
+    number = _grid_check_mount(name, addr, spec, port)
+    assign = config.grid / "assign"
+    if assign.is_dir():
+        for path in assign.iterdir():
+            if path.is_file() and not path.name.endswith(".tmp") and any(
+                    row["name"] == name for row in _grid_assign(path)):
+                raise ValueError(f"{name} is already assigned to {path.name}")
+    rows = _grid_rows(config, vm)
+    rows.append({"name": name, "addr": addr,
+                 "spec": spec or "-", "port": str(number)})
+    _grid_write(config, vm, rows)
+
+
+def grid_vm(config: WebConfig, vm: str, desired: str) -> None:
+    if SERVICE_RE.match(vm) is None:
+        raise ValueError("invalid VM name")
+    if desired not in ("running", "stopped", "draining"):
+        raise ValueError("desired must be running, stopped, or draining")
+    path = config.grid / "vms" / vm / "desired"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(desired + "\n")
 
 
 def collect_service(state: WebState, name: str) -> dict[str, Any]:
@@ -1062,6 +1291,10 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/", "/index.html"):
                 self._static("/")
                 return
+            if path == "/api/grid":
+                self._json({"ok": True,
+                            **collect_grid(self._state().config)})
+                return
             if path == "/api/overview":
                 self._json(collect_overview(self._state()))
                 return
@@ -1222,6 +1455,49 @@ class Handler(BaseHTTPRequestHandler):
             web_audit(state, actor, action,
                       str(body.get("id") or "oldest"), _result(response))
             return response
+
+        if path == "/api/grid/move":
+            name = str(body.get("name") or "")
+            source = str(body.get("from") or "")
+            target = str(body.get("to") or "")
+            if not name:
+                raise ValueError("name is required")
+            self._require_confirm(body, name)
+            grid_move(state.config, name, source, target)
+            web_audit(state, actor, "grid-move",
+                      f"{name}: {source} -> {target}", "ok")
+            return {"ok": True, "grid": collect_grid(state.config)}
+
+        if path == "/api/grid/remove":
+            name = str(body.get("name") or "")
+            vm = str(body.get("vm") or "")
+            if not name:
+                raise ValueError("name is required")
+            self._require_confirm(body, name)
+            grid_remove(state.config, vm, name)
+            web_audit(state, actor, "grid-remove", f"{name}@{vm}", "ok")
+            return {"ok": True, "grid": collect_grid(state.config)}
+
+        if path == "/api/grid/add":
+            name = str(body.get("name") or "")
+            vm = str(body.get("vm") or "")
+            addr = str(body.get("addr") or "")
+            spec = str(body.get("spec") or "")
+            if not name:
+                raise ValueError("name is required")
+            self._require_confirm(body, name)
+            grid_add(state.config, vm, name, addr, spec,
+                     body.get("port"))
+            web_audit(state, actor, "grid-add", f"{name}@{vm}: {addr}", "ok")
+            return {"ok": True, "grid": collect_grid(state.config)}
+
+        if path == "/api/grid/vm":
+            vm = str(body.get("vm") or "")
+            desired = str(body.get("desired") or "")
+            self._require_confirm(body, vm)
+            grid_vm(state.config, vm, desired)
+            web_audit(state, actor, "grid-vm", f"{vm}: {desired}", "ok")
+            return {"ok": True, "grid": collect_grid(state.config)}
 
         if path == "/api/scale":
             service = str(body.get("service") or "")
@@ -1488,6 +1764,11 @@ def _parser() -> argparse.ArgumentParser:
         default=Path.home() / ".config/fleetd/web-token",
         help="admin token file")
     parser.add_argument(
+        "--grid", type=Path,
+        default=Path(os.environ.get(
+            "FLEET_GRID_DIR", str(Path.home() / ".local/state/fleetd/grid"))),
+        help="grid management directory (assign/, status/, vms/)")
+    parser.add_argument(
         "--wait", type=float, default=30.0,
         help="seconds to wait for fleetd at startup (default 30; 0 fails now)")
     parser.add_argument(
@@ -1546,6 +1827,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         port=args.port,
         read_only=args.read_only,
         namespace_port=args.namespace_port,
+        grid=args.grid.expanduser(),
     )
     state = WebState(config=config, token=token)
 

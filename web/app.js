@@ -9,6 +9,10 @@ const VIEWS = {
     title: "Services",
     sub: "Managed pods, replicas, ports, restart counts, and replica logs.",
   },
+  grid: {
+    title: "Grid",
+    sub: "Grid VMs, mount assignments, and per-mount state.",
+  },
   approvals: {
     title: "Approvals",
     sub: "One gate shared by the admin panel, MCP agents, and Watch.",
@@ -167,6 +171,7 @@ function render() {
   const renderers = {
     overview: renderOverview,
     services: renderServices,
+    grid: renderGrid,
     approvals: renderApprovals,
     apps: renderApps,
   };
@@ -396,6 +401,88 @@ function renderOverview(data) {
     </div>`;
 }
 
+function renderGrid(data) {
+  const grid = data.grid || { available: false, vms: [], mounts: [], errors: [] };
+  const readOnly = data.config.read_only;
+  if (!grid.available) {
+    return `<div class="card"><div class="card-head"><div><h2>Grid</h2>
+      <p>No grid management directory.</p></div></div>
+      <div class="notice">Expected <code>${esc(grid.path || "")}</code>. Mount assignments, VM state, and per-mount status live there; the VM agents read and write the same files over 9P.</div>
+    </div>`;
+  }
+  const vms = grid.vms || [];
+  const mounts = grid.mounts || [];
+  const up = mounts.filter((m) => m.state === "running").length;
+  const workers = vms.reduce((sum, vm) => sum + Number(vm.workers || 0), 0);
+  const vmRows = vms.length ? vms.map((vm) => {
+    const state = vm.state || "unknown";
+    const kind = state === "running" ? "ok" : state === "stopped" ? "plain" : "warn";
+    const desired = vm.desired || "";
+    const stop = desired !== "stopped";
+    const start = desired !== "running";
+    return `<tr>
+      <td><div class="name">${esc(vm.id)}</div><div class="sub">${esc(vm.host || "no host")}</div></td>
+      <td>${badge(state, kind)}${desired ? `<div class="sub">desired ${esc(desired)}</div>` : ""}</td>
+      <td class="num">${esc(vm.workers ?? 0)}${vm.capacity ? `<span class="muted small"> / ${esc(vm.capacity)}</span>` : ""}</td>
+      <td class="num">${esc(vm.mounts ?? 0)}</td>
+      <td class="actions">
+        ${start ? `<button type="button" class="btn small ghost" data-action="grid-vm" data-vm="${esc(vm.id)}" data-desired="running" ${readOnly ? "disabled" : ""}>Start</button>` : ""}
+        ${stop ? `<button type="button" class="btn small ghost" data-action="grid-vm" data-vm="${esc(vm.id)}" data-desired="stopped" ${readOnly ? "disabled" : ""}>Stop</button>` : ""}
+      </td>
+    </tr>`;
+  }).join("") : `<tr><td colspan="5"><div class="notice">No VMs in the management tree.</div></td></tr>`;
+  const mountRows = mounts.length ? mounts.map((mount) => {
+    const state = mount.state || "unknown";
+    const kind = state === "running" ? "ok" : state === "starting" ? "warn" : "bad";
+    const detail = mount.error ? `<div class="sub">${esc(mount.error)}</div>` : "";
+    return `<tr>
+      <td><div class="name">${esc(mount.name)}</div>${detail}</td>
+      <td class="mono small">${esc(mount.vm)}</td>
+      <td>${badge(state, kind)}</td>
+      <td class="mono small">${esc(mount.addr || mount.desired_addr || "—")}<div class="sub">port ${esc(mount.port || mount.desired_port || "—")}${mount.pid ? ` · pid ${esc(mount.pid)}` : ""}</div></td>
+      <td class="actions">
+        <button type="button" class="btn small ghost" data-action="grid-move" data-mount="${esc(mount.name)}" data-vm="${esc(mount.vm)}" ${readOnly ? "disabled" : ""}>Move</button>
+        <button type="button" class="btn small danger" data-action="grid-remove" data-mount="${esc(mount.name)}" data-vm="${esc(mount.vm)}" ${readOnly ? "disabled" : ""}>Remove</button>
+      </td>
+    </tr>`;
+  }).join("") : `<tr><td colspan="5"><div class="notice">No mounts assigned.</div></td></tr>`;
+  const errors = (grid.errors || []).length ? `
+    <div class="card"><div class="card-head"><div><h2>Management notes</h2><p>${grid.errors.length} item(s) from <code>${esc(grid.path)}</code>.</p></div></div>
+      <ul class="muted small list-compact">${grid.errors.map((error) => `<li>${esc(error)}</li>`).join("")}</ul>
+    </div>` : "";
+  return `
+    <div class="grid cols-4">
+      <div class="stat"><span class="label">VMs</span><span class="value">${vms.length}</span><span class="detail">${vms.filter((vm) => vm.state === "running").length} running</span></div>
+      <div class="stat ${up === mounts.length && mounts.length ? "ok" : "warn"}"><span class="label">Mounts</span><span class="value">${up}/${mounts.length}</span><span class="detail">running / assigned</span></div>
+      <div class="stat"><span class="label">Workers</span><span class="value">${workers}</span><span class="detail">mount workers across VMs</span></div>
+      <div class="stat"><span class="label">Control</span><span class="value fs-14 mono">9P files</span><span class="detail">assign / status per VM</span></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div><h2>VMs</h2><p>VM agents follow <code>assign/&lt;vmid&gt;</code> and publish <code>status/&lt;vmid&gt;</code>.</p></div>
+        <div class="card-actions"><button type="button" class="btn small ghost" data-action="grid-add" ${readOnly ? "disabled" : ""}>Add mount</button></div>
+      </div>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>VM</th><th>State</th><th>Workers</th><th>Assigned</th><th class="actions">Actions</th></tr></thead>
+          <tbody>${vmRows}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><div><h2>Mounts</h2><p>A mount moves between VMs by rewriting the two assignments.</p></div></div>
+      <div class="table-wrap">
+        <table class="data">
+          <thead><tr><th>Mount</th><th>VM</th><th>State</th><th>Endpoint</th><th class="actions">Actions</th></tr></thead>
+          <tbody>${mountRows}</tbody>
+        </table>
+      </div>
+    </div>
+    ${errors}`;
+}
+
 function renderApprovals(data) {
   const fleet = data.fleetd;
   const autonomy = fleet.autonomy || "unknown";
@@ -596,6 +683,42 @@ async function runAction(label, path, body) {
     toast(`${label}: ${err.message}`, "bad");
     return null;
   }
+}
+
+function openGridMove(name, from) {
+  const grid = state.data?.grid || { vms: [] };
+  const targets = (grid.vms || []).map((vm) => vm.id).filter((id) => id !== from);
+  if (!targets.length) {
+    toast("No other VM to move the mount to", "warn");
+    return;
+  }
+  $("#grid-move-name").value = name;
+  $("#grid-move-from").value = from;
+  $("#grid-move-to").innerHTML = targets.map(
+    (id) => `<option value="${esc(id)}">${esc(id)}</option>`).join("");
+  const dialog = $("#grid-move-dialog");
+  if (!dialog.open) dialog.showModal();
+}
+
+function openGridAdd() {
+  const grid = state.data?.grid || { vms: [], mounts: [] };
+  const vms = (grid.vms || []).map((vm) => vm.id);
+  if (!vms.length) {
+    toast("No VMs in the grid", "warn");
+    return;
+  }
+  $("#grid-add-vm").innerHTML = vms.map(
+    (id) => `<option value="${esc(id)}">${esc(id)}</option>`).join("");
+  $("#grid-add-name").value = "";
+  $("#grid-add-addr").value = "";
+  $("#grid-add-spec").value = "-";
+  const used = new Set((grid.mounts || []).map(
+    (mount) => Number(mount.desired_port || mount.port || 0)));
+  let port = 5900;
+  while (used.has(port)) port += 1;
+  $("#grid-add-port").value = String(port);
+  const dialog = $("#grid-add-dialog");
+  if (!dialog.open) dialog.showModal();
 }
 
 function openScale(service) {
@@ -896,6 +1019,41 @@ function onViewClick(event) {
     const action = button.dataset.action;
     const service = button.dataset.service;
     const appName = button.dataset.app;
+    const mount = button.dataset.mount;
+    const vm = button.dataset.vm;
+    if (action === "grid-move" && mount && vm) {
+      openGridMove(mount, vm);
+      return;
+    }
+    if (action === "grid-remove" && mount && vm) {
+      askConfirm({
+        title: `Remove ${mount} from ${vm}?`,
+        message: "The mount is removed from that VM's assignment; the agent kills its worker and the export stops.",
+        confirmLabel: "Remove mount",
+        danger: true,
+        requireText: mount,
+        onConfirm: () => runAction("remove mount", "/api/grid/remove",
+          { name: mount, vm, confirm: mount }),
+      });
+      return;
+    }
+    if (action === "grid-vm" && vm) {
+      const desired = button.dataset.desired || "";
+      askConfirm({
+        title: `${desired === "stopped" ? "Stop" : "Start"} ${vm}?`,
+        message: "The host agent writes the desired VM state; running mounts on a stopped VM will go down.",
+        confirmLabel: desired === "stopped" ? "Stop VM" : "Start VM",
+        danger: desired === "stopped",
+        requireText: vm,
+        onConfirm: () => runAction(`VM ${desired}`, "/api/grid/vm",
+          { vm, desired, confirm: vm }),
+      });
+      return;
+    }
+    if (action === "grid-add") {
+      openGridAdd();
+      return;
+    }
     if (action === "remove-app" && appName) {
       askConfirm({
         title: `Remove ${appName}?`,
@@ -1056,6 +1214,37 @@ function wire() {
     await runAction("apply pod", "/api/apply", {
       name, text, confirm: name || "apply",
     });
+  });
+
+  $("#grid-move-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const name = $("#grid-move-name").value;
+    const from = $("#grid-move-from").value;
+    const to = $("#grid-move-to").value;
+    if (!name || !from || !to) {
+      toast("Choose a target VM", "warn");
+      return;
+    }
+    closeDialog("grid-move");
+    await runAction("move mount", "/api/grid/move",
+      { name, from, to, confirm: name });
+  });
+
+  $("#grid-add-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const vm = $("#grid-add-vm").value;
+    const name = $("#grid-add-name").value.trim();
+    const addr = $("#grid-add-addr").value.trim();
+    const spec = $("#grid-add-spec").value.trim() || "-";
+    const port = Number($("#grid-add-port").value);
+    if (!vm || !name || !addr || !Number.isInteger(port) ||
+        port < 1 || port > 65535) {
+      toast("VM, name, address, and a valid port are required", "warn");
+      return;
+    }
+    closeDialog("grid-add");
+    await runAction("add mount", "/api/grid/add",
+      { vm, name, addr, spec, port, confirm: name });
   });
 
   $("#app-form").addEventListener("submit", async (event) => {

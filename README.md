@@ -569,7 +569,18 @@ cd /home/scott/Repo/fleet-9p
 The panel is a client, not a standalone dashboard: it sends a `status`
 request to the control socket before it binds, waits up to `--wait`
 seconds (default 30; `0` fails immediately), and exits with an error if
-fleetd is not there.  `fleet-web.service` is `Requires=` and `BindsTo=`
+fleetd is not there.  The Grid view itself reads a host directory,
+`--grid` or `FLEET_GRID_DIR` (default `~/.local/state/fleetd/grid`):
+
+```
+grid/assign/<vmid>   declarative mount set, written by this panel
+grid/status/<vmid>   published by the VM's mountd
+grid/vms/<vmid>/     state, host, capacity (agent); desired (panel)
+```
+
+The VM agents mount this tree over 9P.  The panel can move a mount
+between VMs, remove it, add one, and write a VM's desired state; the host
+agent still owns starting/stopping VMs.  `fleet-web.service` is `Requires=` and `BindsTo=`
 `fleetd.service`, so the pair starts and stops together.  If fleetd dies
 while the panel is up, the page reports the error until the panel is
 restarted.
@@ -611,6 +622,7 @@ serves every view but refuses all POST actions.
 | --- | --- |
 | Overview | fleetd state, services with scale, pending approvals |
 | Services | replicas, ports, PIDs, restarts, pod spec, replica logs; scale, restart, delete, reload |
+| Grid | grid VMs, per-mount state, assignments; move, remove, and add mounts; start/stop VMs |
 | Approvals | autonomy mode, pending change cards, approve/abort |
 | Install | server apps (9vm), client apps (Wada), uploads, client push, and fleetd tiles |
 
@@ -629,6 +641,7 @@ panel does not start, stop, or restart either.
 ```text
 GET  /api/health                      unauthenticated liveness
 GET  /api/overview                    everything the UI polls
+GET  /api/grid                        grid VMs, mounts, assignments, state
 GET  /api/services/<name>             status + pod text + logs
 GET  /api/logs                        available replica logs
 GET  /api/logs/<service>/<index>      tail of one replica log
@@ -643,6 +656,10 @@ POST /api/scale                       {service, replicas, confirm}
 POST /api/restart | /api/delete       {service, confirm}
 POST /api/reload                      {confirm:"reload"}
 POST /api/apply                       {name?, text, confirm}
+POST /api/grid/move                   {name, from, to, confirm}
+POST /api/grid/remove                 {name, vm, confirm}
+POST /api/grid/add                    {vm, name, addr, spec, port, confirm}
+POST /api/grid/vm                     {vm, desired, confirm}
 POST /api/server/add                  {name, data?|source, filename?, replicas?, ram?, health_path?, persistent?, force?, confirm}
 POST /api/apps/add                    {name, data?|source, filename?, title?, mode?, snap?, device?, push?, force?, confirm}
 POST /api/apps/remove                 {name, confirm}

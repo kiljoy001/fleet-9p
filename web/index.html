@@ -18,6 +18,7 @@
     <nav id="nav" aria-label="Sections">
       <button type="button" data-view="overview" class="active">Overview</button>
       <button type="button" data-view="services">Services</button>
+      <button type="button" data-view="grid">Grid</button>
       <button type="button" data-view="approvals">Approvals</button>
       <button type="button" data-view="apps">Install</button>
     </nav>
@@ -212,6 +213,62 @@
   </div>
   <div id="log-tabs" class="tabs"></div>
   <pre id="log-body" class="log" tabindex="0">Select a replica log.</pre>
+</dialog>
+
+<dialog id="grid-move-dialog" class="dialog">
+  <form id="grid-move-form" novalidate>
+    <h2>Move mount</h2>
+    <p class="muted">Remove the mount from one VM's assignment and add it to another. The agents reconcile within a second.</p>
+    <label class="field">
+      <span>Mount</span>
+      <input id="grid-move-name" readonly>
+    </label>
+    <label class="field">
+      <span>From</span>
+      <input id="grid-move-from" readonly>
+    </label>
+    <label class="field">
+      <span>To</span>
+      <select id="grid-move-to"></select>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" data-close="grid-move">Cancel</button>
+      <button type="submit" class="btn">Move mount</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="grid-add-dialog" class="dialog">
+  <form id="grid-add-form" novalidate>
+    <h2>Add mount</h2>
+    <p class="muted">Assign a remote 9P server to a VM. The port is the VM-local export port.</p>
+    <label class="field">
+      <span>VM</span>
+      <select id="grid-add-vm"></select>
+    </label>
+    <label class="field">
+      <span>Name</span>
+      <input id="grid-add-name" autocomplete="off" spellcheck="false" placeholder="calendar">
+    </label>
+    <label class="field">
+      <span>Address</span>
+      <input id="grid-add-addr" autocomplete="off" spellcheck="false" placeholder="tcp!10.0.0.1!564">
+    </label>
+    <div class="grid cols-2">
+      <label class="field">
+        <span>Attach spec</span>
+        <input id="grid-add-spec" autocomplete="off" spellcheck="false" placeholder="-">
+      </label>
+      <label class="field">
+        <span>Port</span>
+        <input id="grid-add-port" type="number" min="1" max="65535" step="1" placeholder="5900">
+      </label>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" data-close="grid-add">Cancel</button>
+      <button type="submit" class="btn">Add mount</button>
+    </div>
+  </form>
 </dialog>
 
 <div id="toasts" class="toasts" aria-live="polite"></div>
