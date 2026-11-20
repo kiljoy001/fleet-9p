@@ -1456,6 +1456,39 @@ class Handler(BaseHTTPRequestHandler):
                       str(body.get("id") or "oldest"), _result(response))
             return response
 
+        if path == "/api/tiles":
+            name = str(body.get("name") or "").strip()
+            if SERVICE_RE.match(name) is None:
+                raise ValueError("invalid tile name")
+            content = str(body.get("content") or "")
+            if len(content) > (1 << 20):
+                raise ValueError("tile content is larger than 1 MiB")
+            mode = str(body.get("mode") or "service")
+            if mode not in ("service", "once", "launcher"):
+                raise ValueError("mode must be service, once, or launcher")
+            try:
+                ttl = int(body.get("ttl_seconds") or 0)
+            except (TypeError, ValueError):
+                raise ValueError("ttl_seconds must be an integer")
+            if ttl < 0:
+                raise ValueError("ttl_seconds must not be negative")
+            self._require_confirm(body, name)
+            request = {
+                "cmd": "tile", "name": name,
+                "title": str(body.get("title") or "") or None,
+                "content": content,
+                "files": {},
+                "context": str(body.get("context") or ""),
+                "mode": mode,
+                "dis": str(body.get("dis") or ""),
+                "replicas": int(body.get("replicas") or 1),
+                "ttl_seconds": ttl,
+            }
+            response = self._ctl(request)
+            web_audit(state, actor, "tile-create",
+                      f"{name} ({mode})", _result(response))
+            return response
+
         if path == "/api/grid/move":
             name = str(body.get("name") or "")
             source = str(body.get("from") or "")

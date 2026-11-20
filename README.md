@@ -468,6 +468,45 @@ available as a shell command:
 `--ttl SECONDS` makes an ephemeral tile; the daemon removes it and its
 managed data when the deadline passes.
 
+### Tiles from a file
+
+The easiest authoring form is one `.tile` file:
+
+```text
+name=weather
+title=Weather
+# context=calendar:
+# mode=service
+# ttl=0
+---
+18° clear
+wind 4 km/h
+```
+
+The body is the tile's index text; its first non-empty line becomes the
+status snapshot.  `name` defaults to the file name; `title` to the name.
+
+```sh
+.venv/bin/fleetctl tile new weather      # writes weather.tile
+.venv/bin/fleetctl tile apply weather.tile
+```
+
+A directory works too: `tile` (key/value metadata), `index` (body), and
+any other files become `files=` entries under the tile:
+
+```text
+weather/
+  tile          name=weather, title=Weather, context=...
+  index         the body
+  today         18° clear
+  forecast/tomorrow  20° sun
+```
+
+`fleetctl tile apply weather/` accepts either form.  The same creation is
+available in the admin panel as **Install → New fleet tile**, and over MCP
+as `fleet_create_tile`.  The daemon still owns the pod, host 9P service,
+health check, and gate; the author only writes the tile.
+
 `scripts/fleet_mcp.py` exposes the fleet as MCP tools:
 
 ```text

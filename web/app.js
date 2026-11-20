@@ -568,6 +568,7 @@ function renderApps(data) {
           <p><strong>Server apps</strong> run inside the 9vm fleet and serve 9P. <strong>Client apps</strong> run on Wada clients and appear as tablet tiles.</p>
         </div>
         <div class="card-actions">
+          <button type="button" class="btn ghost" data-action="new-tile" ${readOnly ? "disabled" : ""}>New fleet tile</button>
           <button type="button" class="btn ghost" data-action="install-server" ${readOnly ? "disabled" : ""}>Install server app</button>
           <button type="button" class="btn" data-action="install-app" ${readOnly ? "disabled" : ""}>Install client app</button>
         </div>
@@ -683,6 +684,19 @@ async function runAction(label, path, body) {
     toast(`${label}: ${err.message}`, "bad");
     return null;
   }
+}
+
+function openTileDialog() {
+  $("#tile-name").value = "";
+  $("#tile-title").value = "";
+  $("#tile-content").value = "";
+  $("#tile-context").value = "";
+  $("#tile-mode").value = "service";
+  $("#tile-dis").value = "";
+  $("#tile-ttl").value = "0";
+  const dialog = $("#tile-dialog");
+  if (!dialog.open) dialog.showModal();
+  window.setTimeout(() => $("#tile-name").focus(), 40);
 }
 
 function openGridMove(name, from) {
@@ -1054,6 +1068,10 @@ function onViewClick(event) {
       openGridAdd();
       return;
     }
+    if (action === "new-tile") {
+      openTileDialog();
+      return;
+    }
     if (action === "remove-app" && appName) {
       askConfirm({
         title: `Remove ${appName}?`,
@@ -1213,6 +1231,32 @@ function wire() {
     closeDialog("apply");
     await runAction("apply pod", "/api/apply", {
       name, text, confirm: name || "apply",
+    });
+  });
+
+  $("#tile-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const name = $("#tile-name").value.trim();
+    const content = $("#tile-content").value;
+    const ttl = Number($("#tile-ttl").value || 0);
+    if (!name) {
+      toast("Tile name is required", "warn");
+      return;
+    }
+    if (!Number.isInteger(ttl) || ttl < 0) {
+      toast("TTL must be a non-negative integer", "warn");
+      return;
+    }
+    closeDialog("tile");
+    await runAction("create tile", "/api/tiles", {
+      name,
+      title: $("#tile-title").value.trim(),
+      content,
+      context: $("#tile-context").value.trim(),
+      mode: $("#tile-mode").value,
+      dis: $("#tile-dis").value.trim(),
+      ttl_seconds: ttl,
+      confirm: name,
     });
   });
 

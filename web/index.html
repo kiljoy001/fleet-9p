@@ -271,6 +271,54 @@
   </form>
 </dialog>
 
+<dialog id="tile-dialog" class="dialog wide">
+  <form id="tile-form" novalidate>
+    <h2>New fleet tile</h2>
+    <p class="muted">Creates the data tree, a host 9P service, and the registry entry. In suggest mode it becomes a pending change.</p>
+    <div class="grid cols-2">
+      <label class="field">
+        <span>Name</span>
+        <input id="tile-name" autocomplete="off" spellcheck="false" placeholder="weather">
+      </label>
+      <label class="field">
+        <span>Title</span>
+        <input id="tile-title" autocomplete="off" spellcheck="false" placeholder="Weather">
+      </label>
+    </div>
+    <label class="field">
+      <span>Content</span>
+      <textarea id="tile-content" rows="6" spellcheck="false" placeholder="sunny&#10;18 C"></textarea>
+    </label>
+    <div class="grid cols-2">
+      <label class="field">
+        <span>Context (optional)</span>
+        <input id="tile-context" autocomplete="off" spellcheck="false" placeholder="calendar: or media:...">
+      </label>
+      <label class="field">
+        <span>Mode</span>
+        <select id="tile-mode">
+          <option value="service">service — data tree</option>
+          <option value="once">once — launch a Dis program</option>
+        </select>
+      </label>
+    </div>
+    <div class="grid cols-2">
+      <label class="field">
+        <span>Dis path (for once)</span>
+        <input id="tile-dis" autocomplete="off" spellcheck="false" placeholder="/dis/wada/weather.dis">
+      </label>
+      <label class="field">
+        <span>TTL seconds (0 = keep)</span>
+        <input id="tile-ttl" type="number" min="0" step="1" value="0">
+      </label>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" data-close="tile">Cancel</button>
+      <button type="submit" class="btn">Create tile</button>
+    </div>
+  </form>
+</dialog>
+
 <div id="toasts" class="toasts" aria-live="polite"></div>
 
 <script src="/app.js"></script>

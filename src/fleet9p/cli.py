@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import apps as appcatalog
+from . import tilefile
 from .agent import run as run_agent
 
 DEFAULT_MANIFEST = Path.home() / ".config/fleetd/manifest.json"
@@ -192,6 +193,13 @@ def ctl(argv: Optional[list[str]] = None) -> int:
     create.add_argument("--replicas", type=int, default=1)
     create.add_argument("--ttl", type=int, default=0,
                         help="seconds before the tile removes itself")
+    tile_apply = tile_sub.add_parser(
+        "apply", help="apply a .tile file or directory")
+    tile_apply.add_argument("path", type=Path)
+    tile_new = tile_sub.add_parser(
+        "new", help="write a starter .tile file")
+    tile_new.add_argument("name")
+    tile_new.add_argument("path", nargs="?", type=Path)
     tile_sub.add_parser("list", help="list tiles and their health")
     remove = tile_sub.add_parser("delete", help="delete a tile")
     remove.add_argument("name")
@@ -275,6 +283,22 @@ def ctl(argv: Optional[list[str]] = None) -> int:
             request = {"cmd": "tiles"}
         elif args.tile_command == "delete":
             request = {"cmd": "delete", "service": args.name}
+        elif args.tile_command == "apply":
+            try:
+                tile = tilefile.parse_path(args.path)
+            except tilefile.TileError as exc:
+                raise SystemExit(f"fleetctl: {exc}") from exc
+            request = tile.request()
+        elif args.tile_command == "new":
+            target = args.path
+            if target is None:
+                target = Path(args.name + ".tile")
+            elif target.is_dir() or str(target).endswith("/"):
+                target = target / (args.name + ".tile")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(tilefile.template(args.name))
+            print(target)
+            return 0
         else:
             files = {}
             for item in args.file:
