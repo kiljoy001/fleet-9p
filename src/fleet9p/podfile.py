@@ -56,7 +56,7 @@ KNOWN = {
     "listen_host", "listen_port", "policy", "command", "workdir",
     "backend_host", "msize", "env", "emu_root", "emu_bin", "dis",
     "shell", "listen", "listen.addr", "payload", "payload.args",
-    "guest_cmd", "data", "persistent",
+    "guest_cmd", "data", "persistent", "registry",
     "app.title", "app.dis", "app.mode", "app.context", "app.snap",
     "app.expires", "app.managed",
     "payload.guest", "dis_args", "guest_dis", "vm_bin", "vm.bin",
@@ -122,6 +122,10 @@ def _service(rec: dict[str, str], source: str) -> dict[str, Any]:
         "guest_cmd": rec.get("guest_cmd") or None,
         "data": rec.get("data") or None,
         "persistent": rec.get("persistent", "").lower() in ("1", "true", "yes"),
+        "registry": rec.get("registry", "on").lower() not in (
+            "0", "false", "no", "off"),
+        "registry_attrs": {k[9:]: v for k, v in rec.items()
+                           if k.startswith("registry.")},
         "app": {
             "title": rec.get("app.title") or None,
             "dis": rec.get("app.dis") or None,
@@ -185,7 +189,8 @@ def parse_text(text: str, source: str = "<pod>") -> dict[str, Any]:
             raise ValueError(f"{source}: expected key=value: {line!r}")
         key, value = stripped.split("=", 1)
         key = key.strip()
-        if key not in KNOWN and not key.startswith(("env.", "x-")):
+        if key not in KNOWN and not key.startswith(
+                ("env.", "x-", "registry.")):
             raise ValueError(f"{source}: unknown pod key {key!r}")
         current[key] = value.strip()
     flush()

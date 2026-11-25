@@ -15,6 +15,7 @@ import platform
 import pwd
 import shutil
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -29,6 +30,7 @@ from py9p.native import decode_dir
 
 from . import podfile
 from .namespace import FleetNamespace
+from .registry import Poster, parse_dial
 from .router import Backend, Router, RouterConfig
 
 log = logging.getLogger("fleet9p.agent")
@@ -78,6 +80,8 @@ class ServiceConfig:
     network: NetworkConfig = field(default_factory=NetworkConfig)
     network_auto: bool = True
     persistent: bool = False
+    registry: bool = True
+    registry_attrs: dict[str, str] = field(default_factory=dict)
     app: dict[str, Any] = field(default_factory=dict)
     listen_host: str = "127.0.0.1"
     listen_port: int = 0
@@ -151,6 +155,9 @@ def _parse_manifest(path: Path, overlay: Optional[Path] = None
             network_auto=bool(item["network_auto"])
             if "network_auto" in item else "network" not in item,
             persistent=bool(item.get("persistent", False)),
+            registry=bool(item.get("registry", True)),
+            registry_attrs={str(k): str(v) for k, v in
+                            item.get("registry_attrs", {}).items()},
             app=dict(item.get("app", {})),
             network=NetworkConfig(
                 bridge=item.get("network", {}).get("bridge", "fleetbr0"),
@@ -285,7 +292,9 @@ class Agent:
     def __init__(self, manifest: Path, socket_path: Path, state_dir: Path,
                  interval: float = 2.0, restart_delay: float = 1.0,
                  namespace_host: str = "127.0.0.1",
-                 namespace_port: int = 0) -> None:
+                 namespace_port: int = 0,
+                 registry: Optional[str] = None,
+                 advertise: Optional[str] = None) -> None:
         self.manifest_path = manifest
         self.socket_path = socket_path
         self.state_dir = state_dir
@@ -300,6 +309,11 @@ class Agent:
         self._stop = asyncio.Event()
         self._health_task: Optional[asyncio.Task] = None
         self._expire_task: Optional[asyncio.Task] = None
+        self._registry_task: Optional[asyncio.Task] = None
+        if registry:
+            parse_dial(registry)
+        self.poster = Poster(registry) if registry else None
+        self.advertise = advertise
         self._control: Optional[asyncio.AbstractServer] = None
         self._namespace: Optional[FleetNamespace] = None
         self._lock = asyncio.Lock()
@@ -360,6 +374,8 @@ class Agent:
 
         self._health_task = asyncio.create_task(self._health_loop())
         self._expire_task = asyncio.create_task(self._expire_loop())
+        if self.poster is not None:
+            self._registry_task = asyncio.create_task(self._registry_loop())
         await self._start_control()
         self._start_namespace()
 
@@ -385,7 +401,7 @@ class Agent:
             self._control.close()
             await self._control.wait_closed()
             self._control = None
-        for task_name in ("_health_task", "_expire_task"):
+        for task_name in ("_health_task", "_expire_task", "_registry_task"):
             task = getattr(self, task_name)
             if task is not None:
                 task.cancel()
@@ -394,6 +410,8 @@ class Agent:
                 except asyncio.CancelledError:
                     pass
                 setattr(self, task_name, None)
+        if self.poster is not None:
+            await asyncio.to_thread(self.poster.close)
         for service in self.services.values():
             for index in sorted(service.replicas):
                 self._stop_replica(service, index)
@@ -706,6 +724,36 @@ class Agent:
                     log.warning("%s: expire: %s", name, exc)
             await asyncio.sleep(max(1.0, self.interval))
 
+    def registry_entries(self) -> dict[str, tuple[str, dict[str, str]]]:
+        """The services the registry should list now: name -> (dial, attrs).
+
+        A service is listed while its router has a healthy replica behind
+        it.  The dial string names the router, the one stable endpoint;
+        a router on a wildcard address is posted under --advertise.
+        """
+        out: dict[str, tuple[str, dict[str, str]]] = {}
+        for name, service in self.services.items():
+            config = service.config
+            if not config.registry or service.router is None:
+                continue
+            if not self.backends(service):
+                continue
+            host = config.listen_host
+            if host in ("", "0.0.0.0", "::", "*"):
+                host = self.advertise or socket.gethostname()
+            attrs = {"name": name, "type": "fileserver", "source": "local",
+                     "runtime": config.runtime}
+            attrs.update(config.registry_attrs)
+            out[name] = (f"tcp!{host}!{service.router.port}", attrs)
+        return out
+
+    async def _registry_loop(self) -> None:
+        """Keep the registry in step with the healthy services."""
+        assert self.poster is not None
+        while True:
+            await asyncio.to_thread(self.poster.sync, self.registry_entries())
+            await asyncio.sleep(self.interval)
+
     async def _start_control(self) -> None:
         try:
             self.socket_path.unlink()
@@ -852,6 +900,9 @@ class Agent:
         }
         if service.config.app:
             out["app"] = dict(service.config.app)
+        if self.poster is not None:
+            posted = self.poster.posted.get(service.config.name)
+            out["registered"] = posted.dial if posted else None
         return out
 
     def _overlay(self) -> Path:
@@ -1185,6 +1236,10 @@ class Agent:
             lines.append(f"data={config.data}")
         if config.persistent:
             lines.append("persistent=true")
+        if not config.registry:
+            lines.append("registry=off")
+        for key, value in sorted(config.registry_attrs.items()):
+            lines.append(f"registry.{key}={value}")
         for key, value in sorted((config.app or {}).items()):
             if value:
                 lines.append(f"app.{key}={value}")
@@ -1568,13 +1623,15 @@ class Agent:
 
 def run(manifest: Path, socket_path: Path, state_dir: Path,
         interval: float = 2.0, namespace_host: str = "127.0.0.1",
-        namespace_port: int = 0) -> None:
+        namespace_port: int = 0, registry: Optional[str] = None,
+        advertise: Optional[str] = None) -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     agent = Agent(manifest, socket_path, state_dir, interval=interval,
                   namespace_host=namespace_host,
-                  namespace_port=namespace_port)
+                  namespace_port=namespace_port,
+                  registry=registry, advertise=advertise)
     try:
         asyncio.run(agent.start())
     except KeyboardInterrupt:

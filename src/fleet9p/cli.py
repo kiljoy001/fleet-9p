@@ -54,6 +54,11 @@ def main(argv: Optional[list[str]] = None) -> int:
                         help="fleet 9P namespace address (tablet fleet.addr)")
     parser.add_argument("--namespace-port", type=int, default=5655,
                         help="fleet 9P namespace port (0 disables it)")
+    parser.add_argument("--registry", default=None,
+                        help="registry(4) to post services to (tcp!host!port)")
+    parser.add_argument("--advertise", default=None,
+                        help="host to post for routers on a wildcard address "
+                             "(default: this host's name)")
     args = parser.parse_args(argv)
 
     if not args.manifest.exists():
@@ -66,7 +71,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
     run_agent(args.manifest, args.socket, args.state, interval=args.interval,
               namespace_host=args.namespace_host,
-              namespace_port=args.namespace_port)
+              namespace_port=args.namespace_port,
+              registry=args.registry, advertise=args.advertise)
     return 0
 
 

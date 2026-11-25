@@ -290,6 +290,90 @@ the top level, so there are no per-service prefixes for the client to know.
 `./apps/sync-calendar.sh`.  See `apps/README.md` for the layout and how to
 add a custom Dis app.
 
+## Service registry
+
+A pod is a 9P service, and the fleet's directory of them is an Inferno
+registry (registry(4)), the shape 9p.zone uses for its public registry at
+`tcp!registry.9p.zone!6675`.  Host data reaches 9P only through the pod
+that serves it: the pod's 9vm gets the data as its own `-r` root and its
+guest exports it.  Clients find a service in the registry and mount its dial
+string; they never see host paths.
+
+```sh
+fleetd --manifest pods/ --registry 'tcp!127.0.0.1!6675' --advertise 10.0.0.1
+```
+
+fleetd posts one entry per service with a healthy replica.  The dial string
+is the service's router, the one stable endpoint:
+
+```text
+tcp!10.0.0.1!5662 name payload type fileserver source local runtime 9vm
+```
+
+fleetd keeps each entry's `new` file open, and the registry strikes an entry
+off when that file closes.  So an entry goes when its service scales to
+zero or loses its last healthy replica, and all of them go when fleetd stops
+or dies; nothing has to expire.  A changed attribute is written to the open
+entry; a changed dial string, or an attribute the pod no longer has, posts a
+new entry.  A dial string another poster already holds is skipped and
+retried on the next pass.  If the registry is unreachable fleetd keeps
+running and reposts everything once it answers; `fleetctl status` shows
+each service's `registered` dial string, or none.
+
+A router on a wildcard address (`listen_host=0.0.0.0`) is posted under
+`--advertise`, or the host's name without it.
+
+Pod keys:
+
+```text
+registry=off                     keep this pod out of the registry
+registry.description=my notes    any registry.<attr> is posted as <attr>
+registry.mode=ro
+```
+
+`name`, `type fileserver`, `source local` and `runtime` are posted for every
+service; a `registry.<attr>` key overrides them.  `source` is the field the
+fleet metadata design merges on (`source=local|fleet`).
+
+Clients use the registry as on 9p.zone:
+
+```rc
+mount -A tcp!127.0.0.1!6675 /mnt/registry       # Inferno
+srv tcp!127.0.0.1!6675 registry /mnt/registry    # 9front
+cat /mnt/registry/index
+```
+
+`find` is opened read-write: write `attr value` pairs (`*` matches any
+value), then read from offset 0.
+
+Any registry(4) will do.  A local one is `ndb/registry` under emu, exported
+the way 9p.zone runs its own:
+
+```sh
+emu-g -r $PURGATORIO sh -c "ndb/cs; mkdir -p /tmp/reg; \
+    mount {ndb/registry} /tmp/reg; \
+    listen -A 'tcp!127.0.0.1!6675' {export /tmp/reg &}; sleep 1000000000"
+```
+
+The registry cannot be an `emu` pod yet: that runtime runs its Dis program
+once per connection, and every connection would get its own empty registry.
+
+Still to do for providers:
+
+- **Live data.** `data=` copies a host directory into the VM root, so a
+  guest's writes never reach the original.  A provider serving a host
+  directory read-write needs it as its live root, refused unless it is under
+  roots fleetd is configured to allow.
+- **Export mode.** `export.mode=ro|rw` should become the guest's export
+  command line (Inferno `export`, Harvey `netexport`, which is read-only
+  today) and the posted `mode`, rather than a hand-written `registry.mode`.
+- **Web.** The admin panel should list the registry as the fleet's services
+  and choose a provider pod's directory and mode.
+
+The registry is liveness only.  Which pod may serve which directory, and who
+may mount it, are durable grants for the fleet metadata store
+(hellatablet's `docs/FLEET-METADATA.md`).
+
 ## Fleet namespace
 
 `fleetd --namespace-port 5655` publishes one 9P tree for the tablet.
@@ -821,3 +905,7 @@ The tests start real `py9p.FileServer` backends, exercise round-robin,
 health filtering, user-hash stability, and the no-backend error path.  The
 agent test starts two replicas, scales to three, verifies the router sees
 all three, scales back to one, and checks the manifest was rewritten.
+The registry tests run Inferno's `ndb/registry` under `emu-g` (skipped when
+`emu-g` is absent) and check posting, attribute updates, withdrawal, a
+dial string held by another poster, an unreachable registry, and fleetd
+posting healthy pods and withdrawing them on scale-to-zero and stop.
